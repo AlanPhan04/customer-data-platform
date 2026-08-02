@@ -4,22 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A working Kafka → Flink → ClickHouse customer data platform, containerized end-to-end with
-Docker Compose. Fake customer/product/behavior data is generated, published to Kafka, cleaned
-and joined by Flink SQL, mirrored into an S3-compatible data lake (RustFS) via a Hive Metastore
-catalog, bridged into ClickHouse by a PyFlink job, and made queryable from Superset and a
-built-in web SQL editor. See `README.md` for the full architecture diagram and service list.
+A working Kafka → Flink → ClickHouse real-time analytics platform, containerized end-to-end with
+Docker Compose. It ingests a genuine live feed — [Wikimedia EventStreams](https://stream.wikimedia.org)'
+continuous Server-Sent-Events push of every edit across all Wikimedia projects — cleans it and
+computes 1-minute windowed edit statistics with Flink SQL, mirrors the raw feed into an
+S3-compatible data lake (RustFS) via a Hive Metastore catalog, bridges the aggregated stats into
+ClickHouse by a PyFlink job, and makes them queryable from Superset and a built-in web SQL editor.
+See `README.md` for the full architecture diagram and service list.
 
 ## Commands
 
 ```bash
-# Bring up the whole stack (builds custom images, provisions Kafka topics, the Flink SQL
-# pipeline, the PyFlink->ClickHouse job, and Superset's ClickHouse connection automatically)
+# Bring up the whole stack (builds custom images, provisions Kafka topics, starts live
+# Wikipedia ingestion, the Flink SQL pipeline, the PyFlink->ClickHouse job, and Superset's
+# ClickHouse connection automatically - no seed step, it's a live feed)
 docker compose up -d --build
-
-# Seed it with fake data (run after the stack is healthy - bootstrap takes ~1-2 min)
-python pipeline/generator/fmcg_data.py
-python pipeline/ingestion/kafka_producer.py
 
 # Full reset (Kafka and ClickHouse have no persistent volumes, so -v wipes their data too)
 docker compose down -v
@@ -27,7 +26,7 @@ docker compose up -d --build
 
 # Tests
 pytest tests/
-pytest tests/test_kafka_producer.py::test_produce_file_publishes_each_record  # single test
+pytest tests/test_wikimedia_producer.py::test_produce_event_publishes_with_wiki_as_key  # single test
 ```
 
 Rebuilding a single service after editing its Dockerfile/code (avoids `--build` recreating
@@ -38,10 +37,12 @@ wider rebuild in this compose file; build then up as two steps instead):
 docker compose build query-editor && docker compose up -d query-editor
 ```
 
-Bootstrap logs (bronze/gold table creation, streaming job submission) are on `sql-client`:
+Bootstrap logs (bronze/gold table creation, streaming job submission) are on `sql-client`;
+live ingestion logs (Wikimedia connection status, reconnects) are on `wikimedia-ingest`:
 
 ```bash
 docker logs sql-client
+docker logs wikimedia-ingest
 ```
 
 Flink job status: http://localhost:8081. Every service's URL/credentials are in
@@ -49,19 +50,20 @@ Flink job status: http://localhost:8081. Every service's URL/credentials are in
 
 ## Architecture
 
-**Pipeline flow**: `pipeline/generator/fmcg_data.py` (Faker-based, seeded) writes JSON to
-`data/raw/*.json` → `pipeline/ingestion/kafka_producer.py` publishes it into Kafka **bronze**
-topics → Flink SQL (`sql/init.sql`, `sql/storage.sql`, `sql/insert.sql`, run once by the
-`sql-client` container's bootstrap script) casts bronze data into typed **gold** topics, joins
-profile + loyalty + RFM + CLV into `customer_segment_profile`, and mirrors bronze data into
-RustFS (`s3a://raw/...`) via a Hive Metastore-backed catalog →
-`pipeline/processing/segment_to_clickhouse_job.py` (a PyFlink Table API job, submitted by the same
-bootstrap script) bridges `customer_segment_profile` into ClickHouse → Superset and the query
+**Pipeline flow**: `pipeline/ingestion/wikimedia_producer.py` (its own always-on Docker Compose
+service, `restart: unless-stopped`) connects to Wikimedia's live SSE stream and publishes every
+real edit event into Kafka **bronze** topic `wikipedia_edits` → Flink SQL (`sql/init.sql`,
+`sql/storage.sql`, `sql/insert.sql`, run once by the `sql-client` container's bootstrap script)
+casts/flattens bronze data into the typed **gold** topic `wikipedia_edits_gold`, mirrors bronze
+data into RustFS (`s3a://raw/...`) via a Hive Metastore-backed catalog, and runs a 1-minute
+`TUMBLE` window aggregation over the gold stream (grouped by wiki) into `wikipedia_edit_stats` →
+`pipeline/processing/wikipedia_stats_to_clickhouse_job.py` (a PyFlink Table API job, submitted by
+the same bootstrap script) bridges `wikipedia_edit_stats` into ClickHouse → Superset and the query
 editor read from ClickHouse.
 
-**Why three SQL files**: `sql/init.sql` defines bronze/gold Kafka tables in Flink's default
-in-memory catalog (lost on session end). `sql/storage.sql` creates the persistent Hive catalog
-and its raw-mirror-to-RustFS tables. `sql/insert.sql` has the actual streaming
+**Why three SQL files**: `sql/init.sql` defines the bronze/gold/stats Kafka tables in Flink's
+default in-memory catalog (lost on session end). `sql/storage.sql` creates the persistent Hive
+catalog and its raw-mirror-to-RustFS table. `sql/insert.sql` has the actual streaming
 `INSERT INTO ... SELECT` statements. All three **must run in one `sql-client.sh` session** — the
 in-memory catalog tables from `init.sql` don't exist in a fresh session, so splitting these into
 separate `-f` invocations silently breaks everything downstream. The bootstrap `command:` in
@@ -73,7 +75,10 @@ and the Kafka/Hive/JDBC connector jars, plus the raw Hadoop classpath the Hive c
 `hive-metastore/` bakes in the MySQL JDBC driver and hadoop-aws/aws-sdk (needed because
 `fs.defaultFS` is `s3a://raw`). `query-editor/` is a small Flask app + vanilla-JS frontend, not a
 generic SQL client — it only knows the Flink SQL Gateway (REST, session-based) and ClickHouse
-(HTTP interface).
+(HTTP interface). `wikimedia-ingest/` only installs Python deps at build time — the actual
+`wikimedia_producer.py` script is bind-mounted in from `pipeline/ingestion/` (same pattern as the
+PyFlink jobs under `pipeline/processing/` being mounted into the Flink image), so editing the
+script doesn't require a rebuild.
 
 **Version pins are load-bearing, not arbitrary** — read the comments in `docker-compose.yml` and
 `docker/flink/Dockerfile` before bumping any of them:
@@ -85,9 +90,14 @@ generic SQL client — it only knows the Flink SQL Gateway (REST, session-based)
   `mysql-connector-j` releases fail against ClickHouse's MySQL-protocol emulation with a
   "Buffer length is less than expected payload length" error; the older classic driver works).
 - Zeppelin was tried and rejected as the Flink SQL editor (hard version wall — its interpreter
-  only supports Flink through 1.17). CloudBeaver was tried for a unified editor and only works for
-  ClickHouse — its Community Edition can't register a new custom JDBC driver without a
-  from-source rebuild (verified via its GraphQL API: no driver-creation mutation exists).
+  only supports Flink through 1.17). CloudBeaver was tried too but only ever worked for ClickHouse
+  — its Community Edition can't register a new custom JDBC driver without a from-source rebuild
+  (verified via its GraphQL API: no driver-creation mutation exists), so it could never reach
+  Flink. Once the custom query editor covered both backends it made CloudBeaver redundant, so
+  it's not part of the stack — the query editor is the only SQL client now.
+- Wikimedia EventStreams was picked over the other real-time source evaluated (Road511's live
+  traffic API) because Road511 needs a paid API key after a 14-day trial — incompatible with a
+  repo meant to `docker compose up` with zero setup. EventStreams needs no auth at all.
 
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and
@@ -95,14 +105,19 @@ generic SQL client — it only knows the Flink SQL Gateway (REST, session-based)
   used to unconditionally delete-then-recreate every Kafka topic on every run — since Kafka has
   no persistent volume, an unexpected rerun silently wiped all data. It's now idempotent (skips
   existing topics; pass `--reset` for the old wipe behavior).
-- The Flink cluster runs 40 task slots against 16 permanently-running pipeline jobs. Every ad-hoc
-  Flink SQL query (via the query editor or SQL Gateway) starts a real job that holds a slot until
-  it finishes — if slots run out, new queries hang in `CREATED` state forever with no error.
+- The Flink cluster runs 40 task slots against a handful of permanently-running pipeline jobs.
+  Every ad-hoc Flink SQL query (via the query editor or SQL Gateway) starts a real job that holds
+  a slot until it finishes — if slots run out, new queries hang in `CREATED` state forever with no
+  error.
 - `default` is a reserved keyword in Flink SQL and needs backtick-quoting as an identifier (e.g.
-  `` `hive_catalog`.`default`.`customer_profile` ``) — easy to hit since the Hive catalog's
-  database is literally named `default`.
+  `` `hive_catalog`.`default`.`wikipedia_edits` ``) — easy to hit since the Hive catalog's
+  database is literally named `default`. The Wikipedia payload itself also has fields named
+  `type`, `user`, and `new` that need backtick-quoting for the same reason.
 - `SHOW TABLES FROM catalog.database` is invalid Flink SQL syntax — `FROM` only accepts a single
   identifier. Switch catalogs with `USE CATALOG` first, then `SHOW TABLES FROM <database>`.
+- The Wikimedia stream sends synthetic `meta.domain == "canary"` events for health-checking the
+  pipeline itself — `wikimedia_producer.py` filters these out before publishing to Kafka, or
+  they'd show up as fake "edits" from nowhere.
 
 ## Repo layout
 

@@ -1,8 +1,10 @@
-# Customer Data Platform
+# Real-Time Wikipedia Edit Analytics
 
-A real-time customer data platform built on the modern open-source streaming stack: **Kafka →
+A real-time analytics platform built on the modern open-source streaming stack: **Kafka →
 Flink → ClickHouse**, with an **S3-compatible data lake**, a **Hive-backed catalog**, and a
-**Superset** BI layer on top — all wired together and reproducible with one command.
+**Superset** BI layer on top — ingesting a genuine live feed (every edit happening across
+Wikipedia right now) and turning it into queryable, continuously-updating statistics. All wired
+together and reproducible with one command.
 
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-4.3.1-231F20?logo=apachekafka&logoColor=white)
@@ -14,47 +16,50 @@ Flink → ClickHouse**, with an **S3-compatible data lake**, a **Hive-backed cat
 
 ## What this is
 
-Fake customer/product/behavior events get generated, published to Kafka, cleaned and joined by
-Flink SQL, mirrored into a raw data lake, bridged into ClickHouse by a PyFlink job, and made
-queryable from a BI dashboard — a complete, working sketch of a CDP pipeline you can stand up
-locally and poke at.
+[Wikimedia EventStreams](https://stream.wikimedia.org) publishes a genuine, continuous,
+no-API-key-required push feed of every edit happening across every Wikimedia project, right now.
+This platform ingests that live feed into Kafka, cleans and windows it with Flink SQL into
+per-wiki, per-minute edit statistics, mirrors the raw feed into a data lake, bridges the
+aggregated stats into ClickHouse with a PyFlink job, and makes the result queryable from a BI
+dashboard — a complete, working streaming pipeline you can stand up locally and watch update in
+real time.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    GEN["fmcg_data.py<br/>(fake data generator)"] --> PROD["kafka_producer.py"]
-    PROD --> BRONZE[("Kafka<br/>bronze topics")]
+    WM[("Wikimedia EventStreams<br/>live SSE feed")] --> ING["wikimedia_producer.py<br/>(always-on ingest service)"]
+    ING --> BRONZE[("Kafka<br/>wikipedia_edits")]
 
     subgraph Flink["Flink 1.20.5 cluster"]
-        SQL["Flink SQL<br/>cast/clean + 4-way join"]
-        PY["PyFlink job<br/>segment_to_clickhouse_job.py"]
+        SQL["Flink SQL<br/>cast/clean + 1-min TUMBLE aggregation"]
+        PY["PyFlink job<br/>wikipedia_stats_to_clickhouse_job.py"]
     end
 
     BRONZE --> SQL
-    SQL --> GOLD[("Kafka<br/>gold topics")]
-    SQL --> SEG[("Kafka<br/>customer_segment_profile")]
+    SQL --> GOLD[("Kafka<br/>wikipedia_edits_gold")]
+    SQL --> STATS[("Kafka<br/>wikipedia_edit_stats")]
     SQL -.mirrors raw data.-> RUSTFS[("RustFS<br/>S3-compatible lake")]
     HIVE["Hive Metastore"] -.catalog.-> RUSTFS
 
-    SEG --> PY --> CH[("ClickHouse")]
+    STATS --> PY --> CH[("ClickHouse")]
     CH --> SS["Superset<br/>dashboards"]
     QE["Query Editor<br/>(web UI)"] -.-> GW["Flink SQL Gateway"] -.-> Flink
     QE -.-> CH
-    CB["CloudBeaver"] -.-> CH
 ```
 
 **The pipeline, in order:**
 
-1. `pipeline/generator/fmcg_data.py` generates realistic fake customers, products, purchases, and
-   behavior events into `data/raw/*.json`.
-2. `pipeline/ingestion/kafka_producer.py` publishes them into Kafka **bronze** topics.
-3. Flink SQL casts/cleans bronze data into typed **gold** topics, joins profile + loyalty + RFM +
-   CLV into a single `customer_segment_profile` stream, and mirrors the raw bronze data into
-   RustFS via a Hive Metastore-backed catalog.
-4. A PyFlink job (`pipeline/processing/segment_to_clickhouse_job.py`) bridges
-   `customer_segment_profile` into **ClickHouse**.
-5. **Superset** queries ClickHouse for dashboards.
+1. `pipeline/ingestion/wikimedia_producer.py` connects to Wikimedia's live SSE stream and
+   publishes every real edit event into the Kafka **bronze** topic `wikipedia_edits` — no
+   generation or seeding step, it's already flowing as soon as the stack is up.
+2. Flink SQL casts/flattens bronze data into a typed **gold** topic
+   (`wikipedia_edits_gold`), mirrors the raw bronze data into RustFS via a Hive Metastore-backed
+   catalog, and runs a **1-minute tumbling-window aggregation** over the gold stream — grouped by
+   wiki — into `wikipedia_edit_stats` (edit counts, bot vs. human split, distinct editors, average
+   byte delta per window).
+3. A PyFlink job bridges `wikipedia_edit_stats` into **ClickHouse**.
+4. **Superset** queries ClickHouse for dashboards.
 
 ## Quick start
 
@@ -63,20 +68,19 @@ git clone <this-repo>
 cd customer-data-platform
 pip install -r requirements.txt
 
-# Builds the custom images and brings up the whole stack. Kafka topics, the Flink SQL
-# pipeline, the PyFlink→ClickHouse job, and Superset's ClickHouse connection are all
-# provisioned automatically.
+# Builds the custom images and brings up the whole stack. Kafka topics, live Wikipedia
+# ingestion, the Flink SQL pipeline, the PyFlink→ClickHouse job, and Superset's ClickHouse
+# connection are all provisioned and started automatically.
 docker compose up -d --build
-
-# Give it a minute to finish bootstrapping, then seed it with data:
-python pipeline/generator/fmcg_data.py
-python pipeline/ingestion/kafka_producer.py
 ```
 
-That's it — open http://localhost:8088 (Superset, `admin` / `admin`) and query
-`customer_segment_profile`, or explore the running pipelines at http://localhost:8081.
+That's it — no data to seed, it's a live feed. Give it a minute to finish bootstrapping and let
+the first 1-minute aggregation window close, then open http://localhost:8088 (Superset, `admin` /
+`admin`) and query `wikipedia_edit_stats`, or explore the running pipelines at
+http://localhost:8081.
 
-**Prerequisites:** Docker Desktop (engine running) and Python 3.9+.
+**Prerequisites:** Docker Desktop (engine running) and Python 3.9+ (only needed for running the
+test suite locally).
 
 <details>
 <summary>Tearing down / starting fresh</summary>
@@ -87,8 +91,8 @@ docker compose up -d --build
 ```
 
 Kafka and ClickHouse have no persistent volumes by design (dev/demo simplicity), so a plain
-`docker compose down` (no `-v`) followed by `up` loses topics/tables and needs the seed step
-re-run; `stop` / `start` preserves everything.
+`docker compose down` (no `-v`) followed by `up` loses topics/tables; `stop` / `start` preserves
+everything.
 </details>
 
 ## Services
@@ -96,11 +100,10 @@ re-run; `stop` / `start` preserves everything.
 | Service | URL | Notes |
 |---|---|---|
 | 🧭 Query Editor | http://localhost:8090 | Browser SQL editor for **both** Flink SQL and ClickHouse — see [below](#query-editor) |
-| 🛢️ CloudBeaver | http://localhost:8979 | Existing tool (DBeaver's web edition), for ClickHouse only — see [below](#query-editor) |
 | 🔗 Flink Web UI | http://localhost:8081 | Job status for the running SQL pipelines |
 | 🔍 Flink SQL Gateway | http://localhost:8083 | REST endpoint the query editor (and anything else) submits Flink SQL through |
 | 🪣 RustFS console | http://localhost:9001 | Raw data lake (S3-compatible) · `rustfsadmin` / `rustfsadmin` |
-| 📊 ClickHouse HTTP | http://localhost:8123 | `customer_segment_profile` table · `default` / `clickhouse` |
+| 📊 ClickHouse HTTP | http://localhost:8123 | `wikipedia_edit_stats` table · `default` / `clickhouse` |
 | 📈 Superset | http://localhost:8088 | `admin` / `admin` — ClickHouse connection is pre-wired |
 | Kafka | `localhost:9094` (host) / `kafka:9092` (containers) | KRaft mode, no ZooKeeper |
 | Hive Metastore | `hive-metastore:9083` | Backs the Flink `hive_catalog` |
@@ -125,14 +128,13 @@ an "Explorer" tree on the left, a tabbed editor, and a results panel with a job 
 
 It's deliberately not a generic client — it only knows these two backends, reusing the same
 integration paths already proven elsewhere in the stack (the SQL Gateway REST API, and
-ClickHouse's HTTP interface). **CloudBeaver** (http://localhost:8979) runs alongside it as an
-actual existing tool, but only for ClickHouse: CloudBeaver Community Edition has no way to
-register a brand-new custom JDBC driver without rebuilding it from source — verified by checking
-its GraphQL API directly (no driver-creation mutation exists, and the built-in `generic:*`
-drivers are compiled in, not user-addable). ClickHouse has a native driver, though, so CloudBeaver
-works there with zero workarounds. It needs a one-time first-boot setup wizard (create an admin
-login, ~30 seconds) — its `configurationMode` gate isn't skippable via env vars or config files
-despite what its docs imply, also confirmed by testing directly against the image.
+ClickHouse's HTTP interface). An earlier version of this stack also ran CloudBeaver (DBeaver's
+web edition) alongside it for ClickHouse specifically, since CloudBeaver Community Edition has no
+way to register a brand-new custom JDBC driver without rebuilding it from source — verified by
+checking its GraphQL API directly (no driver-creation mutation exists, and the built-in
+`generic:*` drivers are compiled in, not user-addable) — so it could never reach Flink SQL Gateway
+either way. Once the query editor above covered both backends, CloudBeaver stopped adding
+anything and was dropped.
 
 A couple of things worth knowing about the Flink side of the custom editor:
 - **Flink sessions are stateful.** The editor keeps one long-lived Flink SQL Gateway session
@@ -142,10 +144,10 @@ A couple of things worth knowing about the Flink side of the custom editor:
   throwaway session so browsing never disturbs your query session's current catalog.
 - **Ad-hoc Flink queries share task slots with the streaming pipeline.** Every Flink SQL query —
   even a `SELECT ... LIMIT 5` — starts a real job that holds a task slot until it finishes. The
-  cluster runs 40 slots against 16 permanently-running pipeline jobs to leave headroom; if query
-  results never arrive, check http://localhost:8081 for jobs stuck in `CREATED` (means no slots
-  free) and cancel ones you don't need.
-- **Names like `default` need backticks** (e.g. `` `hive_catalog`.`default`.`customer_profile` ``)
+  cluster runs 40 slots against a handful of permanently-running pipeline jobs to leave headroom;
+  if query results never arrive, check http://localhost:8081 for jobs stuck in `CREATED` (means
+  no slots free) and cancel ones you don't need.
+- **Names like `default` need backticks** (e.g. `` `hive_catalog`.`default`.`wikipedia_edits` ``)
   — it's a reserved keyword in Flink SQL. The schema browser handles this for you automatically.
 
 ### Why a SQL Gateway instead of a notebook UI
@@ -163,23 +165,33 @@ you can also submit SQL interactively with `docker exec -it sql-client /opt/flin
 ```
 docker-compose.yml            The whole stack
 pipeline/
-  generator/                  Fake data generation (fmcg_data.py + id helper)
-  ingestion/                  Kafka producer
+  ingestion/                  Wikimedia EventStreams -> Kafka bridge (wikimedia_producer.py)
   processing/                 PyFlink job: Kafka -> ClickHouse bridge
-sql/                          Flink SQL: bronze/gold/segment tables + streaming inserts
+sql/                          Flink SQL: bronze/gold/stats tables + streaming inserts
 docker/
   flink/                      Custom Flink 1.20.5 image (PyFlink + connectors)
   flink-conf.yaml
   hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers baked in) + hive-conf/
-  clickhouse/                 customer_segment_profile table DDL
+  clickhouse/                 wikipedia_edit_stats table DDL
   query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
+  wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
 scripts/                      Kafka topic setup, idempotent metastore init
 tests/                        pytest unit tests
-data/raw/                     Generated fake data (gitignored)
 ```
 
 ## Notable engineering decisions
 
+- **A real live data source, not a generator.** The platform used to run on Faker-generated fake
+  FMCG data. It's now fed by [Wikimedia EventStreams](https://stream.wikimedia.org)
+  (`stream.wikimedia.org/v2/stream/recentchange`), a genuine continuous Server-Sent-Events push of
+  every edit across all Wikimedia projects — publicly documented, no API key or signup, and
+  (fittingly) backed by Wikimedia's own internal Kafka cluster. The other real-time source
+  considered, Road511's live traffic API, needs a paid key after a 14-day trial, which doesn't fit
+  a repo meant to `docker compose up` with zero setup.
+- **A windowed aggregation, not a join.** With everything coming from one live stream instead of
+  several static reference tables, the analytics table is built with a genuine Flink `TUMBLE`
+  table-valued function (1-minute windows, grouped by wiki) rather than a join — a more honestly
+  "streaming" showcase of what Flink SQL is for.
 - **RustFS, not MinIO.** MinIO's open-source edition was archived in April 2026 — no further free
   images are published. RustFS is an actively-maintained, Apache-2.0, drop-in S3-API replacement.
 - **Flink 1.20.5, not the latest 2.x release.** At time of writing, Flink 2.3 has no
@@ -187,7 +199,7 @@ data/raw/                     Generated fake data (gitignored)
   release with a confirmed-working Kafka connector.
 - **ClickHouse via its MySQL wire protocol, not JDBC.** `flink-connector-jdbc` has no ClickHouse
   dialect yet, so the PyFlink sink connects through ClickHouse's built-in MySQL-compatible port
-  (9004) instead — see the comment in `pipeline/processing/segment_to_clickhouse_job.py`.
+  (9004) instead — see the comment in `pipeline/processing/wikipedia_stats_to_clickhouse_job.py`.
 
 ## Tests
 
