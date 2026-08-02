@@ -67,13 +67,18 @@ def main():
         )
     """)
 
+    # No .wait() here: this INSERT is an unbounded streaming job, submitted via `flink run -d`
+    # (detached). execute_sql() already returns once the job is running on the cluster -
+    # .wait() would additionally block this driver process until the job terminates, which
+    # for an infinite stream never happens, leaving the client (and the bootstrap script
+    # waiting on it) hung indefinitely.
     t_env.execute_sql("""
         INSERT INTO wikipedia_edit_stats_sink
         SELECT
             wiki, window_start, window_end, edit_count, bot_edit_count,
             human_edit_count, unique_editors, avg_byte_delta, last_updated
         FROM wikipedia_edit_stats_src
-    """).wait()
+    """)
 
 
 if __name__ == "__main__":
