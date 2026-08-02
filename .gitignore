@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+data/raw/
+
+.flink-checkpoints/
+.flink-savepoints/
+
+# Editor/tool-local state - not part of the project
+.claude/
+.pytest_cache/
+.vscode/
+.idea/
