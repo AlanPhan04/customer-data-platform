@@ -5,21 +5,21 @@
     <value>s3a://raw</value>
   </property>
 
-  <!-- MinIO endpoint -->
+  <!-- RustFS endpoint (S3-compatible, replaces MinIO) -->
   <property>
     <name>fs.s3a.endpoint</name>
-    <value>http://minio:9000</value>
+    <value>http://rustfs:9000</value>
   </property>
 
-  <!-- MinIO credentials -->
+  <!-- RustFS credentials -->
   <property>
     <name>fs.s3a.access.key</name>
-    <value>minioadmin</value>
+    <value>rustfsadmin</value>
   </property>
 
   <property>
     <name>fs.s3a.secret.key</name>
-    <value>minioadmin</value>
+    <value>rustfsadmin</value>
   </property>
 
   <!-- Optional but recommended -->

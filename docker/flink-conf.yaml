@@ -1,0 +1,22 @@
+# Static config used by the sql-client container (bin/sql-client.sh) to find the cluster.
+# jobmanager/taskmanager get their config via the FLINK_PROPERTIES env var instead (see
+# compose.yaml) - the stock docker-entrypoint.sh rewrites its own conf file in place, which
+# would corrupt a config file shared across containers via bind mount.
+
+jobmanager.rpc.address: jobmanager
+rest.address: jobmanager
+taskmanager.numberOfTaskSlots: 4
+
+jobmanager.memory.process.size: 1600m
+taskmanager.memory.process.size: 1728m
+
+sql-client.execution.result-mode: tableau
+
+s3.access-key: rustfsadmin
+s3.secret-key: rustfsadmin
+s3.endpoint: http://rustfs:9000
+s3.path.style.access: true
+fs.s3a.path.style.access: true
+fs.s3a.endpoint: http://rustfs:9000
+fs.s3a.access.key: rustfsadmin
+fs.s3a.secret.key: rustfsadmin
