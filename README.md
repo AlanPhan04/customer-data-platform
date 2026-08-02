@@ -105,6 +105,7 @@ everything.
 | 🪣 RustFS console | http://localhost:9001 | Raw data lake (S3-compatible) · `rustfsadmin` / `rustfsadmin` |
 | 📊 ClickHouse HTTP | http://localhost:8123 | `wikipedia_edit_stats` table · `default` / `clickhouse` |
 | 📈 Superset | http://localhost:8088 | `admin` / `admin` — ClickHouse connection is pre-wired |
+| 📨 Kafka UI | http://localhost:8085 | Browse topics/messages/consumer groups — no login |
 | Kafka | `localhost:9094` (host) / `kafka:9092` (containers) | KRaft mode, no ZooKeeper |
 | Hive Metastore | `hive-metastore:9083` | Backs the Flink `hive_catalog` |
 

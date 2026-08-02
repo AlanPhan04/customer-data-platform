@@ -36,6 +36,20 @@ services:
         until /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1; do sleep 2; done
         bash /init-topic.sh
 
+  # Web UI for browsing topics/messages/consumer groups - no login wall, no setup wizard,
+  # just points at the broker. kafbat/kafka-ui is the actively-maintained continuation of the
+  # old provectuslabs/kafka-ui project (transferred to the community in 2024).
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: cdp
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      - kafka
+
   # Bridges the live Wikimedia EventStreams recentchange feed (public, no API key) into the
   # wikipedia_edits bronze topic. Always-on, unlike the old fake-data flow this replaced - there's
   # no "seed the data" step anymore, it's flowing as soon as the stack is up.
