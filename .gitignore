@@ -3,8 +3,6 @@ __pycache__/
 .venv/
 venv/
 
-data/raw/
-
 .flink-checkpoints/
 .flink-savepoints/
 

@@ -1,4 +1,4 @@
-faker                        # Fake data generation (pipeline/generator/fmcg_data.py, pipeline/generator/extra_generator.py)
-confluent-kafka               # Kafka producer (pipeline/ingestion/kafka_producer.py)
+confluent-kafka               # Kafka producer (pipeline/ingestion/wikimedia_producer.py)
+requests                      # Wikimedia EventStreams SSE client (pipeline/ingestion/wikimedia_producer.py)
 pytest==7.3.1                 # Test framework
 pytest-mock==3.10.0           # Mock in tests
