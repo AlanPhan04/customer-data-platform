@@ -36,6 +36,24 @@ services:
         until /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1; do sleep 2; done
         bash /init-topic.sh
 
+  # Bridges the live Wikimedia EventStreams recentchange feed (public, no API key) into the
+  # wikipedia_edits bronze topic. Always-on, unlike the old fake-data flow this replaced - there's
+  # no "seed the data" step anymore, it's flowing as soon as the stack is up.
+  wikimedia-ingest:
+    build:
+      context: docker/wikimedia-ingest
+      dockerfile: Dockerfile
+    image: cdp-wikimedia-ingest:latest
+    container_name: wikimedia-ingest
+    volumes:
+      - ./pipeline/ingestion:/app
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   # ==================== Object storage (RustFS, MinIO's S3-API-compatible successor) ====================
   rustfs:
     image: rustfs/rustfs:latest
@@ -168,7 +186,7 @@ services:
       - jobmanager
 
   # One-shot bootstrap: registers bronze/gold/raw tables and starts the streaming
-  # bronze->gold->segment SQL jobs, then stays up as a query-submission shell.
+  # bronze->gold->windowed-aggregation SQL jobs, then stays up as a query-submission shell.
   sql-client:
     image: cdp-flink:1.20.5
     container_name: sql-client
@@ -201,8 +219,8 @@ services:
         # scripts must run in one sql-client session - separate -f invocations don't share state.
         cat /opt/sql/init.sql /opt/sql/storage.sql /opt/sql/insert.sql > /tmp/bootstrap.sql
         /opt/flink/bin/sql-client.sh -f /tmp/bootstrap.sql
-        echo "Submitting the PyFlink customer_segment_profile -> ClickHouse bridge job..."
-        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/segment_to_clickhouse_job.py
+        echo "Submitting the PyFlink wikipedia_edit_stats -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/wikipedia_stats_to_clickhouse_job.py
         echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
         tail -f /dev/null
 
@@ -247,23 +265,6 @@ services:
       CLICKHOUSE_PASSWORD: clickhouse
     depends_on:
       - sql-gateway
-      - clickhouse
-
-  # CloudBeaver (existing tool, not custom-built) for ClickHouse specifically - it has a
-  # native ClickHouse driver. It can't reach Flink SQL Gateway: CE has no way to register a
-  # brand-new custom JDBC driver without rebuilding from source (verified via its GraphQL
-  # API - no driver-creation mutation exists, and "generic:*" drivers are baked in at build
-  # time). Needs a one-time first-boot setup wizard at http://localhost:8979 (create an admin
-  # login, ~30s) - CloudBeaver CE's configurationMode gate isn't skippable via env vars or
-  # config files despite what its docs imply, confirmed by testing directly against the image.
-  cloudbeaver:
-    image: dbeaver/cloudbeaver:latest
-    container_name: cloudbeaver
-    ports:
-      - "8979:8978"
-    volumes:
-      - cloudbeaver-data:/opt/cloudbeaver/workspace
-    depends_on:
       - clickhouse
 
   # ==================== ClickHouse (serving layer for gold data) ====================
@@ -311,7 +312,6 @@ volumes:
   rustfs-data:
   mysql-data:
   clickhouse-data:
-  cloudbeaver-data:
 
 # Compose's default network name is "<project>_default" - the underscore breaks Hive's
 # metastore client, which does a reverse-DNS canonicalization of hive-metastore's hostname

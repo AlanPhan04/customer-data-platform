@@ -5,8 +5,8 @@ Flink's SQL Gateway (REST, session-based) and ClickHouse (HTTP interface).
 Built instead of wiring a generic client (Hue, CloudBeaver, ...) because those
 either don't support Flink at all (Zeppelin: version wall) or need a from-source
 rebuild to add a new custom driver (CloudBeaver CE - verified via its GraphQL API,
-no driver-creation mutation exists). CloudBeaver is deployed alongside this for
-ClickHouse specifically, where its native driver just works.
+no driver-creation mutation exists). Covering both backends here made a
+separate tool for ClickHouse alone redundant, so there's just this one editor.
 """
 import os
 import time
