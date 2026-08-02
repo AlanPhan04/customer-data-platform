@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Query Editor</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-sidebar: #f8f9fa;
+    --bg-hover: #f1f3f4;
+    --bg-selected: #e8f0fe;
+    --border: #dadce0;
+    --border-light: #e8eaed;
+    --text: #202124;
+    --text-secondary: #5f6368;
+    --text-tertiary: #80868b;
+    --blue: #1a73e8;
+    --blue-hover: #1765cc;
+    --blue-text: #1967d2;
+    --green: #188038;
+    --red: #d93025;
+    --kw: #1967d2;
+    --str: #188038;
+    --num: #b06000;
+    --com: #80868b;
+    --font: "Google Sans", "Segoe UI", Roboto, Arial, sans-serif;
+    --font-mono: "Roboto Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  header {
+    padding: 0 16px;
+    height: 48px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    background: var(--bg);
+  }
+  .logo-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: conic-gradient(from 220deg, #4285f4, #34a853, #fbbc04, #ea4335, #4285f4);
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 500; color: var(--text); }
+  header .sub { color: var(--text-tertiary); font-size: 12px; padding-left: 8px; border-left: 1px solid var(--border); }
+
+  .body { flex: 1; display: flex; min-height: 0; }
+
+  /* ---- Explorer sidebar ---- */
+  #sidebar {
+    width: 260px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg-sidebar);
+  }
+  .sidebar-section { display: flex; flex-direction: column; min-height: 0; }
+  .sidebar-header {
+    padding: 10px 12px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-tertiary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  #schemaTree { flex: 1; overflow: auto; padding: 0 4px 8px; font-size: 13px; }
+  #historyList { max-height: 200px; overflow: auto; padding: 0 4px 8px; font-size: 12px; border-top: 1px solid var(--border-light); }
+  .tree-node { user-select: none; }
+  .tree-label {
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+  }
+  .tree-label:hover { background: var(--bg-hover); }
+  .tree-children { margin-left: 16px; display: none; }
+  .tree-children.open { display: block; }
+  .tree-icon { width: 12px; display: inline-block; color: var(--text-tertiary); font-size: 10px; flex-shrink: 0; }
+  .node-icon { width: 14px; flex-shrink: 0; text-align: center; color: var(--text-tertiary); font-size: 12px; }
+  .node-icon.db { color: #669df6; }
+  .node-icon.tbl { color: #5f6368; }
+  .col-item { padding: 3px 8px 3px 30px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; display: flex; gap: 6px; }
+  .col-type { color: var(--text-tertiary); }
+  .history-item {
+    padding: 6px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-secondary);
+  }
+  .history-item:hover { background: var(--bg-hover); color: var(--text); }
+  .history-backend { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--border-light); color: var(--text-secondary); margin-right: 6px; }
+
+  button, select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-family: var(--font);
+    cursor: pointer;
+  }
+  button:hover { background: var(--bg-hover); }
+  button.icon { padding: 5px 8px; }
+  button.run {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: white;
+    cursor: pointer;
+    font-weight: 500;
+    padding: 7px 16px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  button.run:hover { background: var(--blue-hover); }
+  button.run:disabled { opacity: 0.6; cursor: default; }
+  button.ghost { color: var(--text-secondary); border-color: transparent; background: transparent; }
+  button.ghost:hover { background: var(--bg-hover); }
+  select#backend {
+    font-weight: 500;
+    color: var(--blue-text);
+    border-color: var(--border);
+    background: var(--bg);
+  }
+
+  /* ---- Main area ---- */
+  #main { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+  #tabbar {
+    display: flex;
+    align-items: flex-end;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    padding-top: 6px;
+  }
+  .tab {
+    padding: 8px 10px 8px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    background: var(--bg-sidebar);
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    margin-right: 2px;
+  }
+  .tab.active {
+    color: var(--text);
+    background: var(--bg);
+    border-color: var(--border);
+  }
+  .tab .close { opacity: 0.5; padding: 0 3px; border-radius: 3px; }
+  .tab .close:hover { opacity: 1; background: var(--border-light); }
+  .tab-add { padding: 8px 14px; color: var(--text-tertiary); cursor: pointer; }
+  .tab-add:hover { color: var(--text); }
+
+  .toolbar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; flex-shrink: 0; border-bottom: 1px solid var(--border-light); }
+  .toolbar .spacer { margin-left: auto; }
+
+  .editor-wrap {
+    position: relative;
+    margin: 12px 16px;
+    height: 150px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .editor-wrap textarea, .editor-wrap pre {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    overflow: auto;
+  }
+  .editor-wrap textarea {
+    background: transparent;
+    color: transparent;
+    caret-color: var(--text);
+    border: none;
+    resize: none;
+    z-index: 2;
+  }
+  .editor-wrap textarea:focus { outline: none; }
+  .editor-wrap pre { background: var(--bg); color: var(--text); z-index: 1; pointer-events: none; }
+  .tok-kw { color: var(--kw); font-weight: 700; }
+  .tok-str { color: var(--str); }
+  .tok-num { color: var(--num); }
+  .tok-com { color: var(--com); font-style: italic; }
+
+  /* ---- Multi-statement run list ---- */
+  #runList {
+    display: none;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 16px 0;
+    flex-shrink: 0;
+  }
+  #runList.show { display: flex; }
+  .run-chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+    cursor: pointer;
+    max-width: 260px;
+    background: var(--bg);
+  }
+  .run-chip:hover { background: var(--bg-hover); }
+  .run-chip.active { border-color: var(--blue); color: var(--blue-text); background: var(--bg-selected); font-weight: 500; }
+  .run-chip .num { color: var(--text-tertiary); }
+  .run-chip .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-chip .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-tertiary); }
+  .run-chip .dot.ok { background: var(--green); }
+  .run-chip .dot.err { background: var(--red); }
+  .run-chip .dot.pending { background: var(--border); }
+
+  /* ---- Results panel ---- */
+  #resultsWrap { flex: 1; margin: 0 16px 16px; min-height: 0; display: flex; flex-direction: column; }
+  #statusBar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 2px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+  #statusBar.show { display: flex; }
+  #statusBar.error { color: var(--red); }
+  .status-icon { font-size: 13px; }
+  .status-icon.ok { color: var(--green); }
+  .status-icon.err { color: var(--red); }
+
+  #resultTabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .result-tab {
+    padding: 8px 14px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+  }
+  .result-tab.active { color: var(--blue-text); border-bottom-color: var(--blue); font-weight: 500; }
+  .result-tab:hover { color: var(--text); }
+
+  #results { flex: 1; overflow: auto; border: 1px solid var(--border); border-top: none; background: var(--bg); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--border-light); white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--bg-sidebar); z-index: 1; font-weight: 600; color: var(--text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+  tbody tr:hover { background: var(--bg-hover); }
+  #execDetails { border: 1px solid var(--border); border-top: none; background: var(--bg); padding: 16px; flex: 1; overflow: auto; }
+  #execDetails table th, #execDetails table td { text-transform: none; font-size: 13px; }
+  #execDetails table th { width: 200px; background: transparent; color: var(--text-tertiary); font-weight: 400; position: static; }
+  #error { color: var(--red); padding: 14px; font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; border: 1px solid var(--border); background: #fce8e6; border-radius: 6px; }
+  #placeholder { color: var(--text-tertiary); padding: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo-mark"></div>
+  <h1>Query Editor</h1>
+  <span class="sub">Flink SQL Gateway + ClickHouse</span>
+</header>
+<div class="body">
+  <div id="sidebar">
+    <div class="sidebar-section" style="flex:1;">
+      <div class="sidebar-header">
+        <span id="schemaBackendLabel">Explorer</span>
+        <button class="icon ghost" id="refreshSchema" title="Refresh schema">&#8635;</button>
+      </div>
+      <div id="schemaTree"><div id="placeholder">Loading...</div></div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-header">
+        <span>Query history</span>
+        <button class="icon ghost" id="clearHistory" title="Clear history">Clear</button>
+      </div>
+      <div id="historyList"></div>
+    </div>
+  </div>
+
+  <div id="main">
+    <div id="tabbar"></div>
+    <div class="toolbar">
+      <select id="backend">
+        <option value="flink">Flink SQL</option>
+        <option value="clickhouse">ClickHouse</option>
+      </select>
+      <button class="run" id="run"><span>&#9654;</span> Run</button>
+      <span style="color:var(--text-tertiary); font-size:11px;" title="Select part of the query to run only that part - otherwise every statement (separated by ;) runs in order">Ctrl+Enter · select text to run only that</span>
+      <button class="ghost" id="resetFlink" title="Start a fresh Flink session (clears any CREATE TABLEs)">Reset session</button>
+      <div class="spacer"></div>
+      <button class="ghost" id="exportCsv" title="Export current results as CSV">&#8681; Export CSV</button>
+    </div>
+    <div class="editor-wrap">
+      <pre id="highlight"></pre>
+      <textarea id="sql" spellcheck="false" placeholder="SELECT * FROM customer_segment_profile LIMIT 20;"></textarea>
+    </div>
+    <div id="runList"></div>
+    <div id="resultsWrap">
+      <div id="statusBar">
+        <span class="status-icon ok" id="statusIcon">&#10003;</span>
+        <span id="statusText"></span>
+      </div>
+      <div id="resultTabs">
+        <div class="result-tab active" data-tab="results">Results</div>
+        <div class="result-tab" data-tab="details">Execution details</div>
+      </div>
+      <div id="results"><div id="placeholder">Results will show up here. Click a table in Explorer to insert a starter query.</div></div>
+      <div id="execDetails" style="display:none;"><div id="placeholder">Run a query to see execution details.</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const KEYWORDS = ['SELECT','FROM','WHERE','GROUP','BY','ORDER','LIMIT','JOIN','LEFT','RIGHT','INNER','OUTER',
+  'ON','AND','OR','NOT','IN','AS','INSERT','INTO','VALUES','CREATE','TABLE','DROP','ALTER','WITH','CATALOG',
+  'DATABASE','USE','SHOW','DESCRIBE','TABLES','DATABASES','CATALOGS','DISTINCT','HAVING','UNION','ALL','CASE',
+  'WHEN','THEN','ELSE','END','NULL','IS','LIKE','BETWEEN','EXISTS','COUNT','SUM','AVG','MIN','MAX','CAST',
+  'TIMESTAMP','DATE','STRING','INT','DOUBLE','BOOLEAN','ARRAY','ROW','MAP','WATERMARK','FOR','INTERVAL',
+  'PARTITION','PRIMARY','KEY','ENFORCED'];
+const KEYWORD_RE = new RegExp('\\\\b(' + KEYWORDS.join('|') + ')\\\\b', 'gi');
+
+let tabs = [];
+let activeTabId = null;
+let tabCounter = 0;
+let schemaCache = { flink: null, clickhouse: null };
+let activeResultTab = 'results';
+
+function newTab(backend) {
+  tabCounter += 1;
+  const tab = { id: 'tab' + tabCounter, backend: backend || 'flink', sql: '', runs: [], activeRunIndex: -1 };
+  tabs.push(tab);
+  activeTabId = tab.id;
+  renderTabs();
+  renderActiveTab();
+}
+
+// Splits editor text into individual statements on unquoted ';' - handles single-quoted
+// string literals (with '' escapes) so a semicolon inside a string literal doesn't split.
+function splitStatements(sql) {
+  const statements = [];
+  let current = '';
+  let inString = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (inString) {
+      current += ch;
+      if (ch === "'") {
+        if (sql[i + 1] === "'") { current += sql[++i]; } else { inString = false; }
+      }
+      continue;
+    }
+    if (ch === "'") { inString = true; current += ch; continue; }
+    if (ch === ';') { statements.push(current); current = ''; continue; }
+    current += ch;
+  }
+  if (current.trim()) statements.push(current);
+  return statements.map(s => s.trim()).filter(Boolean);
+}
+
+function closeTab(id, evt) {
+  if (evt) evt.stopPropagation();
+  const idx = tabs.findIndex(t => t.id === id);
+  if (idx === -1) return;
+  tabs.splice(idx, 1);
+  if (tabs.length === 0) { newTab('flink'); return; }
+  if (activeTabId === id) activeTabId = tabs[Math.max(0, idx - 1)].id;
+  renderTabs();
+  renderActiveTab();
+}
+
+function activeTab() { return tabs.find(t => t.id === activeTabId); }
+
+function switchTab(id) {
+  saveCurrentEditorIntoTab();
+  activeTabId = id;
+  renderTabs();
+  renderActiveTab();
+}
+
+function saveCurrentEditorIntoTab() {
+  const t = activeTab();
+  if (t) { t.sql = sqlBox.value; t.backend = backendSel.value; }
+}
+
+function renderTabs() {
+  tabbarEl.innerHTML = '';
+  tabs.forEach((t, i) => {
+    const el = document.createElement('div');
+    el.className = 'tab' + (t.id === activeTabId ? ' active' : '');
+    el.innerHTML = `<span>Query ${i + 1}</span><span class="close">&times;</span>`;
+    el.addEventListener('click', () => switchTab(t.id));
+    el.querySelector('.close').addEventListener('click', (e) => closeTab(t.id, e));
+    tabbarEl.appendChild(el);
+  });
+  const addBtn = document.createElement('div');
+  addBtn.className = 'tab-add';
+  addBtn.textContent = '+';
+  addBtn.title = 'New tab';
+  addBtn.addEventListener('click', () => newTab(backendSel.value));
+  tabbarEl.appendChild(addBtn);
+}
+
+function renderActiveTab() {
+  const t = activeTab();
+  if (!t) return;
+  backendSel.value = t.backend;
+  sqlBox.value = t.sql;
+  highlightSql();
+  renderRunList(t);
+  if (t.runs.length) {
+    showRun(t, t.activeRunIndex);
+  } else {
+    resultsDiv.innerHTML = '<div id="placeholder">Results will show up here. Click a table in Explorer to insert a starter query.</div>';
+    statusBarEl.classList.remove('show');
+    renderExecDetails(null, null);
+  }
+  loadSchemaForBackend(t.backend);
+}
+
+// Only shown once a tab has run more than one statement - lets you jump between each
+// statement's own result/error instead of only ever seeing the last one.
+function renderRunList(t) {
+  runListEl.innerHTML = '';
+  if (t.runs.length <= 1) { runListEl.classList.remove('show'); return; }
+  runListEl.classList.add('show');
+  t.runs.forEach((run, i) => {
+    const chip = document.createElement('div');
+    chip.className = 'run-chip' + (i === t.activeRunIndex ? ' active' : '');
+    const dotClass = run.pending ? 'pending' : (run.error ? 'err' : 'ok');
+    chip.innerHTML = `<span class="dot ${dotClass}"></span><span class="num">${i + 1}</span>` +
+      `<span class="snippet">${escapeHtml(run.sql.slice(0, 40))}</span>`;
+    chip.title = run.sql;
+    chip.addEventListener('click', () => { t.activeRunIndex = i; renderRunList(t); showRun(t, i); });
+    runListEl.appendChild(chip);
+  });
+}
+
+function showRun(t, idx) {
+  const run = t.runs[idx];
+  if (!run) return;
+  if (run.pending) {
+    showResultsTab();
+    resultsDiv.innerHTML = '<div id="placeholder">Running...</div>';
+    statusBarEl.classList.remove('show');
+    renderExecDetails(null, null);
+    return;
+  }
+  if (run.error) {
+    showResultsTab();
+    resultsDiv.innerHTML = `<div id="error">${escapeHtml(run.error)}</div>`;
+    setStatus(false, run.job);
+  } else {
+    showResultsTab();
+    renderTable(run.columns, run.rows);
+    setStatus(true, run.job);
+  }
+  renderExecDetails(run.job, run.error);
+}
+
+const backendSel = document.getElementById('backend');
+const sqlBox = document.getElementById('sql');
+const highlightEl = document.getElementById('highlight');
+const resultsDiv = document.getElementById('results');
+const execDetailsDiv = document.getElementById('execDetails');
+const statusBarEl = document.getElementById('statusBar');
+const statusIconEl = document.getElementById('statusIcon');
+const statusTextEl = document.getElementById('statusText');
+const runBtn = document.getElementById('run');
+const resetBtn = document.getElementById('resetFlink');
+const exportBtn = document.getElementById('exportCsv');
+const tabbarEl = document.getElementById('tabbar');
+const runListEl = document.getElementById('runList');
+const schemaTreeEl = document.getElementById('schemaTree');
+const schemaBackendLabel = document.getElementById('schemaBackendLabel');
+const historyListEl = document.getElementById('historyList');
+
+function setStatus(ok, job) {
+  if (!job) { statusBarEl.classList.remove('show'); return; }
+  statusBarEl.classList.add('show');
+  statusBarEl.classList.toggle('error', !ok);
+  statusIconEl.textContent = ok ? '✓' : '✗';
+  statusIconEl.className = 'status-icon ' + (ok ? 'ok' : 'err');
+  if (ok) {
+    statusTextEl.textContent = `Query complete (${(job.elapsedMs / 1000).toFixed(2)} sec elapsed) · ${job.rowCount} row${job.rowCount === 1 ? '' : 's'}`;
+  } else {
+    statusTextEl.textContent = `Query failed (${(job.elapsedMs / 1000).toFixed(2)} sec elapsed)`;
+  }
+}
+
+function renderExecDetails(job, error) {
+  if (!job) {
+    execDetailsDiv.innerHTML = '<div id="placeholder">Run a query to see execution details.</div>';
+    return;
+  }
+  const rows = [
+    ['Backend', job.backend === 'flink' ? 'Flink SQL Gateway' : 'ClickHouse'],
+    ['Status', error ? 'Failed' : 'Succeeded'],
+    ['Elapsed time', (job.elapsedMs / 1000).toFixed(2) + ' sec'],
+    ['Rows returned', String(job.rowCount)],
+    ['Columns returned', String(job.colCount)],
+    ['Ran at', new Date(job.ts).toLocaleString()],
+  ];
+  execDetailsDiv.innerHTML = '<table>' + rows.map(([k, v]) =>
+    `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`
+  ).join('') + '</table>';
+}
+
+function showResultsTab() {
+  activeResultTab = 'results';
+  document.querySelectorAll('.result-tab').forEach(el => el.classList.toggle('active', el.dataset.tab === 'results'));
+  resultsDiv.style.display = '';
+  execDetailsDiv.style.display = 'none';
+}
+
+document.querySelectorAll('.result-tab').forEach(el => {
+  el.addEventListener('click', () => {
+    activeResultTab = el.dataset.tab;
+    document.querySelectorAll('.result-tab').forEach(x => x.classList.toggle('active', x === el));
+    resultsDiv.style.display = activeResultTab === 'results' ? '' : 'none';
+    execDetailsDiv.style.display = activeResultTab === 'details' ? '' : 'none';
+  });
+});
+
+async function runOneStatement(backend, sql) {
+  const startedAt = performance.now();
+  try {
+    const resp = await fetch('/api/query', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({backend, sql})
+    });
+    const elapsedMs = performance.now() - startedAt;
+    const data = await resp.json();
+    if (data.error) {
+      return {sql, error: data.error, columns: null, rows: null,
+        job: {backend, elapsedMs, rowCount: 0, colCount: 0, ts: Date.now()}};
+    }
+    return {sql, error: null, columns: data.columns, rows: data.rows,
+      job: {backend, elapsedMs, rowCount: data.rows.length, colCount: data.columns.length, ts: Date.now()}};
+  } catch (e) {
+    const elapsedMs = performance.now() - startedAt;
+    return {sql, error: String(e), columns: null, rows: null,
+      job: {backend, elapsedMs, rowCount: 0, colCount: 0, ts: Date.now()}};
+  }
+}
+
+// No text selected -> run every statement in the editor, in order. Text selected -> run
+// only the statement(s) within the selection (so you can keep several queries in one tab
+// and run just the one you're working on). Either way, multiple ';'-separated statements
+// run sequentially and each gets its own entry in the run list below the editor.
+async function runQuery() {
+  const t = activeTab();
+  if (!t) return;
+  const hasSelection = sqlBox.selectionStart !== sqlBox.selectionEnd;
+  const sourceText = hasSelection
+    ? sqlBox.value.slice(sqlBox.selectionStart, sqlBox.selectionEnd)
+    : sqlBox.value;
+  const statements = splitStatements(sourceText);
+  if (!statements.length) return;
+
+  t.sql = sqlBox.value;
+  t.backend = backendSel.value;
+  t.runs = statements.map(sql => ({sql, pending: true}));
+  t.activeRunIndex = 0;
+  renderRunList(t);
+  showRun(t, 0);
+  runBtn.disabled = true;
+
+  for (let i = 0; i < statements.length; i++) {
+    runBtn.innerHTML = statements.length > 1
+      ? `<span>&#9203;</span> Running ${i + 1}/${statements.length}`
+      : '<span>&#9203;</span> Running';
+    const result = await runOneStatement(t.backend, statements[i]);
+    t.runs[i] = result;
+    t.activeRunIndex = i;
+    renderRunList(t);
+    showRun(t, i);
+    pushHistory(t.backend, statements[i]);
+    if (result.error) break; // stop the script on the first failing statement
+  }
+
+  runBtn.disabled = false;
+  runBtn.innerHTML = '<span>&#9654;</span> Run';
+}
+
+function renderTable(columns, rows) {
+  if (!columns.length) {
+    resultsDiv.innerHTML = '<div id="placeholder">No columns returned.</div>';
+    return;
+  }
+  let html = '<table><thead><tr>' + columns.map(c => `<th>${escapeHtml(c)}</th>`).join('') + '</tr></thead><tbody>';
+  for (const row of rows) {
+    html += '<tr>' + row.map(v => `<td>${escapeHtml(formatCell(v))}</td>`).join('') + '</tr>';
+  }
+  html += '</tbody></table>';
+  resultsDiv.innerHTML = html;
+}
+
+function formatCell(v) {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return v;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function exportCsv() {
+  const t = activeTab();
+  const run = t && t.runs[t.activeRunIndex];
+  if (!run || !run.rows || !run.rows.length) return;
+  const lines = [run.columns.map(csvCell).join(',')];
+  for (const row of run.rows) lines.push(row.map(formatCell).map(csvCell).join(','));
+  const blob = new Blob([lines.join('\n')], {type: 'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'query_results.csv';
+  a.click();
+}
+function csvCell(v) {
+  const s = String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+// ---- Syntax highlighting (textarea + synced <pre> overlay) ----
+function highlightSql() {
+  let html = escapeHtml(sqlBox.value);
+  html = html.replace(/(--[^\n]*)/g, '<span class="tok-com">$1</span>');
+  html = html.replace(/('(?:[^'\\]|\\.)*')/g, '<span class="tok-str">$1</span>');
+  html = html.replace(KEYWORD_RE, '<span class="tok-kw">$1</span>');
+  html = html.replace(/\b(\d+(\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
+  highlightEl.innerHTML = html + '\n';
+}
+sqlBox.addEventListener('input', highlightSql);
+sqlBox.addEventListener('scroll', () => {
+  highlightEl.scrollTop = sqlBox.scrollTop;
+  highlightEl.scrollLeft = sqlBox.scrollLeft;
+});
+sqlBox.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { runQuery(); return; }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const start = sqlBox.selectionStart, end = sqlBox.selectionEnd;
+    sqlBox.value = sqlBox.value.slice(0, start) + '  ' + sqlBox.value.slice(end);
+    sqlBox.selectionStart = sqlBox.selectionEnd = start + 2;
+    highlightSql();
+  }
+});
+
+// ---- Explorer (schema browser) ----
+async function loadSchemaForBackend(backend) {
+  schemaBackendLabel.textContent = 'Explorer';
+  if (schemaCache[backend]) { renderSchema(backend, schemaCache[backend]); return; }
+  await refreshSchema(backend);
+}
+
+async function refreshSchema(backend) {
+  schemaTreeEl.innerHTML = '<div id="placeholder">Loading...</div>';
+  try {
+    const resp = await fetch('/api/schema?backend=' + backend);
+    const data = await resp.json();
+    if (data.error) { schemaTreeEl.innerHTML = `<div id="error">${escapeHtml(data.error)}</div>`; return; }
+    schemaCache[backend] = data;
+    renderSchema(backend, data);
+  } catch (e) {
+    schemaTreeEl.innerHTML = `<div id="error">${escapeHtml(String(e))}</div>`;
+  }
+}
+
+function renderSchema(backend, data) {
+  schemaTreeEl.innerHTML = '';
+  if (backend === 'flink') {
+    (data.catalogs || []).forEach(cat => {
+      schemaTreeEl.appendChild(buildNode(cat.name, (cat.databases || []).map(db => buildDbNode(db, backend, cat.name)), null, 'db'));
+    });
+  } else {
+    (data.databases || []).forEach(db => {
+      schemaTreeEl.appendChild(buildDbNode(db, backend, null));
+    });
+  }
+}
+
+function buildDbNode(db, backend, catalog) {
+  const tableNodes = (db.tables || []).map(t => buildTableNode(t, backend, catalog, db.name));
+  return buildNode(db.name, tableNodes, null, 'db');
+}
+
+function buildTableNode(table, backend, catalog, database) {
+  const colNodes = (table.columns || []).map(c => {
+    const el = document.createElement('div');
+    el.className = 'col-item';
+    el.innerHTML = `<span>${escapeHtml(c.name)}</span><span class="col-type">${escapeHtml(c.type || '')}</span>`;
+    return el;
+  });
+  // Backtick every part for Flink - names like the Hive catalog's "default" database
+  // collide with reserved keywords otherwise.
+  const qualified = backend === 'flink' && catalog
+    ? `\`${catalog}\`.\`${database}\`.\`${table.name}\``
+    : table.name;
+  const node = buildNode(table.name, colNodes, () => insertSelectStarter(backend, qualified), 'tbl');
+  return node;
+}
+
+function buildNode(label, children, onLabelClick, iconKind) {
+  const wrap = document.createElement('div');
+  wrap.className = 'tree-node';
+  const labelEl = document.createElement('div');
+  labelEl.className = 'tree-label';
+  const hasChildren = children && children.length > 0;
+  const icon = iconKind === 'db' ? '&#9638;' : (iconKind === 'tbl' ? '&#9638;' : '');
+  const iconClass = iconKind === 'db' ? 'db' : 'tbl';
+  labelEl.innerHTML = `<span class="tree-icon">${hasChildren ? '▸' : ''}</span>` +
+    (iconKind ? `<span class="node-icon ${iconClass}">${icon}</span>` : '') +
+    `<span>${escapeHtml(label)}</span>`;
+  const childWrap = document.createElement('div');
+  childWrap.className = 'tree-children';
+  if (hasChildren) children.forEach(c => childWrap.appendChild(c));
+
+  labelEl.addEventListener('click', () => {
+    if (onLabelClick) onLabelClick();
+    if (hasChildren) {
+      childWrap.classList.toggle('open');
+      labelEl.querySelector('.tree-icon').textContent = childWrap.classList.contains('open') ? '▾' : '▸';
+    }
+  });
+  wrap.appendChild(labelEl);
+  wrap.appendChild(childWrap);
+  return wrap;
+}
+
+function insertSelectStarter(backend, qualifiedName) {
+  const t = activeTab();
+  if (!t) return;
+  if (t.backend !== backend) { backendSel.value = backend; t.backend = backend; }
+  sqlBox.value = `SELECT * FROM ${qualifiedName} LIMIT 100;`;
+  highlightSql();
+}
+
+// ---- Query history (localStorage) ----
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem('cdp-query-history') || '[]'); } catch (e) { return []; }
+}
+function pushHistory(backend, sql) {
+  const hist = loadHistory();
+  hist.unshift({backend, sql, ts: Date.now()});
+  localStorage.setItem('cdp-query-history', JSON.stringify(hist.slice(0, 50)));
+  renderHistory();
+}
+function renderHistory() {
+  const hist = loadHistory();
+  historyListEl.innerHTML = '';
+  hist.forEach(h => {
+    const el = document.createElement('div');
+    el.className = 'history-item';
+    el.innerHTML = `<span class="history-backend">${h.backend === 'flink' ? 'Flink' : 'CH'}</span>${escapeHtml(h.sql.slice(0, 60))}`;
+    el.title = h.sql;
+    el.addEventListener('click', () => {
+      const t = activeTab();
+      backendSel.value = h.backend;
+      t.backend = h.backend;
+      sqlBox.value = h.sql;
+      highlightSql();
+    });
+    historyListEl.appendChild(el);
+  });
+}
+
+// ---- Wiring ----
+runBtn.addEventListener('click', runQuery);
+exportBtn.addEventListener('click', exportCsv);
+document.getElementById('refreshSchema').addEventListener('click', () => {
+  schemaCache[backendSel.value] = null;
+  refreshSchema(backendSel.value);
+});
+document.getElementById('clearHistory').addEventListener('click', () => {
+  localStorage.removeItem('cdp-query-history');
+  renderHistory();
+});
+backendSel.addEventListener('change', () => {
+  const t = activeTab();
+  if (t) t.backend = backendSel.value;
+  loadSchemaForBackend(backendSel.value);
+});
+resetBtn.addEventListener('click', async () => {
+  await fetch('/api/flink/reset-session', {method: 'POST'});
+  schemaCache.flink = null;
+  statusBarEl.classList.add('show');
+  statusBarEl.classList.remove('error');
+  statusIconEl.textContent = '✓';
+  statusIconEl.className = 'status-icon ok';
+  statusTextEl.textContent = 'Flink session reset.';
+});
+
+newTab('flink');
+renderHistory();
+</script>
+</body>
+</html>
