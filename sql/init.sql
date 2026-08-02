@@ -1,7 +1,7 @@
 SET execution.checkpointing.interval = 10s;
-SET sql-client.execution.result-mode=TABLEAU;
-SET pipeline.jars = 'file:///opt/flink/lib/flink-sql-connector-kafka-1.17.0.jar';
+SET sql-client.execution.result-mode = TABLEAU;
 
+-- ==================== BRONZE (raw, as produced by kafka_producer.py) ====================
 
 CREATE TABLE IF NOT EXISTS behavior_events (
     event_id STRING,
@@ -20,10 +20,31 @@ CREATE TABLE IF NOT EXISTS behavior_events (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
 
-CREATE TABLE customer_clv (
+CREATE TABLE IF NOT EXISTS purchase_events (
+    transaction_id STRING,
+    customer_id STRING,
+    `timestamp` TIMESTAMP(3),
+    store_id STRING,
+    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
+    total_amount STRING,
+    payment_method STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'purchase_events',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-sql-group',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.map-null-key.mode' = 'LITERAL',
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
+);
+
+CREATE TABLE IF NOT EXISTS customer_clv (
     customer_id STRING,
     clv_score STRING,
     clv_tier STRING,
@@ -40,7 +61,7 @@ CREATE TABLE customer_clv (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_profile (
+CREATE TABLE IF NOT EXISTS customer_profile (
     customer_id STRING,
     full_name STRING,
     gender STRING,
@@ -59,7 +80,7 @@ CREATE TABLE customer_profile (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_loyalty (
+CREATE TABLE IF NOT EXISTS customer_loyalty (
     customer_id STRING,
     tier STRING,
     loyalty_points STRING,
@@ -75,7 +96,7 @@ CREATE TABLE customer_loyalty (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE product_catalog (
+CREATE TABLE IF NOT EXISTS product_catalog (
     product_id STRING,
     product_name STRING,
     brand STRING,
@@ -93,7 +114,7 @@ CREATE TABLE product_catalog (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_rfm (
+CREATE TABLE IF NOT EXISTS customer_rfm (
     customer_id STRING,
     recency_days STRING,
     frequency STRING,
@@ -111,6 +132,7 @@ CREATE TABLE customer_rfm (
     'json.ignore-parse-errors' = 'true'
 );
 
+-- ==================== GOLD (cleaned/typed, populated by sql/insert.sql) ====================
 
 CREATE TABLE IF NOT EXISTS behavior_events_gold (
     event_id STRING,
@@ -129,10 +151,31 @@ CREATE TABLE IF NOT EXISTS behavior_events_gold (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
 
-CREATE TABLE customer_clv_gold (
+CREATE TABLE IF NOT EXISTS purchase_events_gold (
+    transaction_id STRING,
+    customer_id STRING,
+    `timestamp` TIMESTAMP(3),
+    store_id STRING,
+    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
+    total_amount DOUBLE,
+    payment_method STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'purchase_events_gold',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-sql-group',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.map-null-key.mode' = 'LITERAL',
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
+);
+
+CREATE TABLE IF NOT EXISTS customer_clv_gold (
     customer_id STRING,
     clv_score DOUBLE,
     clv_tier STRING,
@@ -146,10 +189,11 @@ CREATE TABLE customer_clv_gold (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
 
-CREATE TABLE customer_profile_gold (
+CREATE TABLE IF NOT EXISTS customer_profile_gold (
     customer_id STRING,
     full_name STRING,
     gender STRING,
@@ -168,7 +212,7 @@ CREATE TABLE customer_profile_gold (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_loyalty_gold (
+CREATE TABLE IF NOT EXISTS customer_loyalty_gold (
     customer_id STRING,
     tier STRING,
     loyalty_points INT,
@@ -184,7 +228,7 @@ CREATE TABLE customer_loyalty_gold (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE product_catalog_gold (
+CREATE TABLE IF NOT EXISTS product_catalog_gold (
     product_id STRING,
     product_name STRING,
     brand STRING,
@@ -202,7 +246,7 @@ CREATE TABLE product_catalog_gold (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_rfm_gold (
+CREATE TABLE IF NOT EXISTS customer_rfm_gold (
     customer_id STRING,
     recency_days INT,
     frequency INT,
@@ -217,13 +261,13 @@ CREATE TABLE customer_rfm_gold (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
 
+-- ==================== SEGMENT PROFILE (joined view, populated by sql/insert.sql) ====================
 
----- SEGMENT PROFILE
-
-CREATE TABLE customer_segment_profile (
+CREATE TABLE IF NOT EXISTS customer_segment_profile (
     customer_id STRING,
     full_name STRING,
     gender STRING,
@@ -237,8 +281,7 @@ CREATE TABLE customer_segment_profile (
     clv_score DOUBLE,
     clv_tier STRING,
     segment_tags ARRAY<STRING>,
-    last_updated TIMESTAMP(3),
-    WATERMARK FOR last_updated AS last_updated - INTERVAL '5' SECOND
+    last_updated TIMESTAMP(3)
 ) WITH (
     'connector' = 'kafka',
     'topic' = 'customer_segment_profile',
@@ -247,42 +290,6 @@ CREATE TABLE customer_segment_profile (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
-
-
--- INSERT INTO customer_segment_profile
--- SELECT
---     p.customer_id,
---     p.full_name,
---     p.gender,
---     TIMESTAMPDIFF(YEAR, p.dob, CURRENT_DATE) AS age,
---     p.region,
---     p.preferred_channel,
---     l.tier AS loyalty_tier,
---     l.loyalty_points,
---     p.signup_date,
---     r.score AS rfm_score,
---     c.clv_score,
---     c.clv_tier,
-    
---     -- Gợi ý gán tag phân khúc dựa trên điều kiện
---     ARRAY[
---         CASE WHEN r.score >= 4.5 THEN 'high_value' END,
---         CASE WHEN c.clv_tier = 'High' THEN 'premium' END,
---         CASE WHEN r.recency_days > 60 THEN 'at_risk' END
---     ] AS segment_tags,
-
---     CURRENT_TIMESTAMP AS last_updated
-
--- FROM customer_profile_gold p
---     JOIN customer_loyalty_gold l ON p.customer_id = l.customer_id
---     JOIN customer_rfm_gold r ON p.customer_id = r.customer_id
---     JOIN customer_clv_gold c ON p.customer_id = c.customer_id;
-
--- SELECT * FROM customer_segment_profile;
-
--- SELECT
---     *
--- FROM customer_profile_gold p
---     JOIN customer_loyalty_gold l ON p.customer_id = l.customer_id;

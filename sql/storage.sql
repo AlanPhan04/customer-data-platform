@@ -1,6 +1,5 @@
 SET execution.checkpointing.interval = 10s;
-SET sql-client.execution.result-mode=TABLEAU;
--- SET pipeline.jars = 'file:///opt/flink/lib/flink-sql-connector-kafka-1.17.0.jar';
+SET sql-client.execution.result-mode = TABLEAU;
 
 CREATE CATALOG hive_catalog WITH (
   'type' = 'hive',
@@ -27,10 +26,31 @@ CREATE TABLE IF NOT EXISTS behavior_events (
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
 );
 
-CREATE TABLE customer_clv (
+CREATE TABLE IF NOT EXISTS purchase_events (
+    transaction_id STRING,
+    customer_id STRING,
+    `timestamp` TIMESTAMP(3),
+    store_id STRING,
+    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
+    total_amount STRING,
+    payment_method STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'purchase_events',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-sql-group',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.map-null-key.mode' = 'LITERAL',
+    'json.ignore-parse-errors' = 'true',
+    'json.timestamp-format.standard' = 'SQL'
+);
+
+CREATE TABLE IF NOT EXISTS customer_clv (
     customer_id STRING,
     clv_score STRING,
     clv_tier STRING,
@@ -47,7 +67,7 @@ CREATE TABLE customer_clv (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_profile (
+CREATE TABLE IF NOT EXISTS customer_profile (
     customer_id STRING,
     full_name STRING,
     gender STRING,
@@ -66,7 +86,7 @@ CREATE TABLE customer_profile (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_loyalty (
+CREATE TABLE IF NOT EXISTS customer_loyalty (
     customer_id STRING,
     tier STRING,
     loyalty_points STRING,
@@ -82,7 +102,7 @@ CREATE TABLE customer_loyalty (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE product_catalog (
+CREATE TABLE IF NOT EXISTS product_catalog (
     product_id STRING,
     product_name STRING,
     brand STRING,
@@ -100,7 +120,7 @@ CREATE TABLE product_catalog (
     'json.ignore-parse-errors' = 'true'
 );
 
-CREATE TABLE customer_rfm (
+CREATE TABLE IF NOT EXISTS customer_rfm (
     customer_id STRING,
     recency_days STRING,
     frequency STRING,
@@ -118,6 +138,7 @@ CREATE TABLE customer_rfm (
     'json.ignore-parse-errors' = 'true'
 );
 
+-- ==================== Raw mirror into RustFS (s3a://raw/...) via the Hive catalog ====================
 
 CREATE TABLE IF NOT EXISTS behavior_events_raw (
     event_id STRING,
@@ -139,12 +160,32 @@ CREATE TABLE IF NOT EXISTS behavior_events_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
-CREATE TABLE customer_clv_raw (
+CREATE TABLE IF NOT EXISTS purchase_events_raw (
+    transaction_id STRING,
+    customer_id STRING,
+    `timestamp` TIMESTAMP(3),
+    store_id STRING,
+    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
+    total_amount STRING,
+    payment_method STRING
+) WITH (
+  'connector' = 'filesystem',
+  'path' = 's3a://raw/purchase_events',
+  'format' = 'json',
+  'sink.partition-commit.trigger' = 'process-time',
+  'sink.partition-commit.policy.kind' = 'metastore,success-file',
+  'sink.partition-commit.delay' = '0s',
+  'sink.rolling-policy.rollover-interval' = '5s',
+  'sink.rolling-policy.check-interval' = '2s',
+  'sink.rolling-policy.file-size' = '128kb',
+  'sink.rolling-policy.inactivity-interval' = '5s',
+  'auto-compaction' = 'false'
+);
+
+CREATE TABLE IF NOT EXISTS customer_clv_raw (
     customer_id STRING,
     clv_score STRING,
     clv_tier STRING,
@@ -161,12 +202,10 @@ CREATE TABLE customer_clv_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
-CREATE TABLE customer_profile_raw (
+CREATE TABLE IF NOT EXISTS customer_profile_raw (
     customer_id STRING,
     full_name STRING,
     gender STRING,
@@ -185,12 +224,10 @@ CREATE TABLE customer_profile_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
-CREATE TABLE customer_loyalty_raw (
+CREATE TABLE IF NOT EXISTS customer_loyalty_raw (
     customer_id STRING,
     tier STRING,
     loyalty_points STRING,
@@ -206,12 +243,10 @@ CREATE TABLE customer_loyalty_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
-CREATE TABLE product_catalog_raw (
+CREATE TABLE IF NOT EXISTS product_catalog_raw (
     product_id STRING,
     product_name STRING,
     brand STRING,
@@ -229,12 +264,10 @@ CREATE TABLE product_catalog_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
-CREATE TABLE customer_rfm_raw (
+CREATE TABLE IF NOT EXISTS customer_rfm_raw (
     customer_id STRING,
     recency_days STRING,
     frequency STRING,
@@ -252,8 +285,6 @@ CREATE TABLE customer_rfm_raw (
   'sink.rolling-policy.check-interval' = '2s',
   'sink.rolling-policy.file-size' = '128kb',
   'sink.rolling-policy.inactivity-interval' = '5s',
-
-  -- Tắt compaction
   'auto-compaction' = 'false'
 );
 
@@ -261,22 +292,26 @@ CREATE TABLE customer_rfm_raw (
 INSERT INTO behavior_events_raw
 SELECT * FROM behavior_events;
 
--- 2. customer_clv -> customer_clv_raw
+-- 2. purchase_events -> purchase_events_raw
+INSERT INTO purchase_events_raw
+SELECT * FROM purchase_events;
+
+-- 3. customer_clv -> customer_clv_raw
 INSERT INTO customer_clv_raw
 SELECT * FROM customer_clv;
 
--- 3. customer_profile -> customer_profile_raw
+-- 4. customer_profile -> customer_profile_raw
 INSERT INTO customer_profile_raw
 SELECT * FROM customer_profile;
 
--- 4. customer_loyalty -> customer_loyalty_raw
+-- 5. customer_loyalty -> customer_loyalty_raw
 INSERT INTO customer_loyalty_raw
 SELECT * FROM customer_loyalty;
 
--- 5. product_catalog -> product_catalog_raw
+-- 6. product_catalog -> product_catalog_raw
 INSERT INTO product_catalog_raw
 SELECT * FROM product_catalog;
 
--- 6. customer_rfm -> customer_rfm_raw
+-- 7. customer_rfm -> customer_rfm_raw
 INSERT INTO customer_rfm_raw
 SELECT * FROM customer_rfm;
