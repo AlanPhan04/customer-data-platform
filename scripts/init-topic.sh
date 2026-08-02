@@ -18,6 +18,7 @@ TOPICS=(
   wikipedia_edits
   wikipedia_edits_gold
   wikipedia_edit_stats
+  hive_metastore_audit
 )
 
 EXISTING=$("$BIN/kafka-topics.sh" --bootstrap-server "$BOOTSTRAP" --list)

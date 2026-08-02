@@ -171,8 +171,8 @@ sql/                          Flink SQL: bronze/gold/stats tables + streaming in
 docker/
   flink/                      Custom Flink 1.20.5 image (PyFlink + connectors)
   flink-conf.yaml
-  hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers baked in) + hive-conf/
-  clickhouse/                 wikipedia_edit_stats table DDL
+  hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers + audit-listener/) + hive-conf/
+  clickhouse/                 wikipedia_edit_stats + hive_metastore_audit table DDL
   query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
   wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
 scripts/                      Kafka topic setup, idempotent metastore init
@@ -192,6 +192,18 @@ tests/                        pytest unit tests
   several static reference tables, the analytics table is built with a genuine Flink `TUMBLE`
   table-valued function (1-minute windows, grouped by wiki) rather than a join — a more honestly
   "streaming" showcase of what Flink SQL is for.
+- **A persistent, homogeneous Hive Metastore audit trail.** A custom `MetaStoreEventListener`
+  (`docker/hive-metastore/audit-listener/`, compiled at image-build time and dropped into
+  `/opt/hive/auxlib` the same way the MySQL/S3 driver jars are) publishes **every** event Hive
+  Metastore fires — tables, databases, partitions, functions, constraints, config changes — to a
+  `hive_metastore_audit` Kafka topic, then flows through the same RustFS-mirror and
+  PyFlink→ClickHouse machinery as the rest of the platform rather than a one-off logging path.
+  Every event type lands in the same four-column shape (`event_type`, `subject`, `success`,
+  `event_time`); `subject` is a best-effort identifier pulled out via reflection rather than
+  per-event-type getters, so a new Hive event never needs a schema change to be captured. It's a
+  post-event (not pre-event/blocking) listener, and every publish is fire-and-forget with
+  exceptions swallowed — a Kafka hiccup must never make a Hive operation look like it failed
+  when it actually succeeded.
 - **RustFS, not MinIO.** MinIO's open-source edition was archived in April 2026 — no further free
   images are published. RustFS is an actively-maintained, Apache-2.0, drop-in S3-API replacement.
 - **Flink 1.20.5, not the latest 2.x release.** At time of writing, Flink 2.3 has no

@@ -11,3 +11,9 @@ venv/
 .pytest_cache/
 .vscode/
 .idea/
+.metals/
+.bloop/
+
+# Maven build output (audit-listener jar is built inside the Hive Metastore Dockerfile, not
+# on the host - a local target/ only shows up if an IDE/language server compiled it locally)
+target/

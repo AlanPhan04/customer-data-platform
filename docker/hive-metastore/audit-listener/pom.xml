@@ -1,0 +1,35 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.cdp.hive.audit</groupId>
+  <artifactId>hive-audit-listener</artifactId>
+  <version>1.0.0</version>
+  <packaging>jar</packaging>
+
+  <properties>
+    <maven.compiler.source>8</maven.compiler.source>
+    <maven.compiler.target>8</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <!--
+    Both dependencies are `provided`: hive-metastore is already on the metastore's own
+    classpath at runtime, and kafka-clients is dropped into /opt/hive/auxlib as a separate
+    jar by the Dockerfile (fetched the same way as the MySQL/S3 driver jars). Marking them
+    provided keeps this jar to just our one class - no shading needed.
+  -->
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.hive</groupId>
+      <artifactId>hive-metastore</artifactId>
+      <version>3.1.3</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.kafka</groupId>
+      <artifactId>kafka-clients</artifactId>
+      <version>3.7.1</version>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
+</project>

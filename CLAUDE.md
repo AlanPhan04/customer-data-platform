@@ -73,7 +73,11 @@ separate `-f` invocations silently breaks everything downstream. The bootstrap `
 and the Kafka/Hive/JDBC connector jars, plus the raw Hadoop classpath the Hive connector needs
 (it's shaded for Hive's own deps but not Hadoop itself — this is a real, easy-to-miss gap).
 `hive-metastore/` bakes in the MySQL JDBC driver and hadoop-aws/aws-sdk (needed because
-`fs.defaultFS` is `s3a://raw`). `query-editor/` is a small Flask app + vanilla-JS frontend, not a
+`fs.defaultFS` is `s3a://raw`), plus a small custom `MetaStoreEventListener`
+(`audit-listener/`, compiled in a Maven build stage and dropped into `/opt/hive/auxlib`
+alongside the other jars) that publishes every metastore event to the `hive_metastore_audit`
+Kafka topic — see "Hive Metastore audit trail" below. `query-editor/` is a small Flask app +
+vanilla-JS frontend, not a
 generic SQL client — it only knows the Flink SQL Gateway (REST, session-based) and ClickHouse
 (HTTP interface). `wikimedia-ingest/` only installs Python deps at build time — the actual
 `wikimedia_producer.py` script is bind-mounted in from `pipeline/ingestion/` (same pattern as the
@@ -98,6 +102,29 @@ script doesn't require a rebuild.
 - Wikimedia EventStreams was picked over the other real-time source evaluated (Road511's live
   traffic API) because Road511 needs a paid API key after a 14-day trial — incompatible with a
   repo meant to `docker compose up` with zero setup. EventStreams needs no auth at all.
+
+**Hive Metastore audit trail**: `docker/hive-metastore/audit-listener/` (a tiny Maven project,
+compiled in the Hive Metastore Dockerfile's build stage) implements `KafkaAuditListener`, a
+`MetaStoreEventListener` registered via `hive.metastore.event.listeners` in
+`docker/hive-metastore/hive-conf/hive-site.xml`. It overrides every event method the base class
+has (tables, databases, partitions, functions, constraints, config changes — not just DDL) and
+funnels all of them through one `publish(ListenerEvent)` method, so every event type produces the
+same four-field JSON shape: `event_type` (the event's Java class simple name), `subject`
+(best-effort identifier, extracted via reflection over the event's own getters and any nested
+Table/Database/Function object rather than per-type code — this is what keeps new event types
+from ever needing a schema change), `success`, `event_time`. It publishes to the
+`hive_metastore_audit` Kafka topic, which flows through the same pipeline shape as everything
+else: mirrored to RustFS via `sql/storage.sql`, and bridged into ClickHouse by
+`pipeline/processing/hive_metastore_audit_to_clickhouse_job.py`. Because it's a post-event
+listener — the operation has already committed by the time it fires — every `publish()` call is
+fire-and-forget (`KafkaProducer.send()` with a callback, never `.get()`) with all exceptions
+caught and just logged. Letting an exception escape here would surface as a client-visible RPC
+failure even though the underlying operation already succeeded, so a Kafka outage must never be
+allowed to make a Hive statement look like it failed. Not every method declared on some Hive
+metastore listener interfaces exists on `MetaStoreEventListener` in 3.1.3 specifically (the
+transaction hooks `onOpenTxn`/`onCommitTxn`/`onAbortTxn` don't, for example) — the Maven build
+fails loudly with "method does not override" if a method that was assumed present turns out not
+to be, which is how the working set in this file was arrived at.
 
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and

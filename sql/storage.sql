@@ -62,6 +62,54 @@ CREATE TABLE IF NOT EXISTS wikipedia_edits_raw (
   'auto-compaction' = 'false'
 );
 
+-- ==================== Hive Metastore audit trail (every event) ====================
+-- Published by the KafkaAuditListener (docker/hive-metastore/audit-listener) on every event
+-- Hive Metastore fires - tables, databases, partitions, functions, constraints, config
+-- changes. One homogeneous shape for all of them: event_type (the event's Java class name),
+-- subject (best-effort identifier, reflection-extracted so new event types need no schema
+-- change), success, event_time. Already flat and correctly typed by the listener itself, so
+-- there's no bronze->gold cast step needed here - this bronze table is both mirrored to
+-- RustFS below and read directly by the PyFlink->ClickHouse bridge job
+-- (pipeline/processing/hive_metastore_audit_to_clickhouse_job.py).
+
+CREATE TABLE IF NOT EXISTS hive_metastore_audit (
+    event_type STRING,
+    subject STRING,
+    success BOOLEAN,
+    event_time STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'hive_metastore_audit',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-hive-metastore-audit-raw',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE IF NOT EXISTS hive_metastore_audit_raw (
+    event_type STRING,
+    subject STRING,
+    success BOOLEAN,
+    event_time STRING
+) WITH (
+  'connector' = 'filesystem',
+  'path' = 's3a://raw/hive_metastore_audit',
+  'format' = 'json',
+  'sink.partition-commit.trigger' = 'process-time',
+  'sink.partition-commit.policy.kind' = 'metastore,success-file',
+  'sink.partition-commit.delay' = '0s',
+  'sink.rolling-policy.rollover-interval' = '5s',
+  'sink.rolling-policy.check-interval' = '2s',
+  'sink.rolling-policy.file-size' = '128kb',
+  'sink.rolling-policy.inactivity-interval' = '5s',
+  'auto-compaction' = 'false'
+);
+
 -- 1. wikipedia_edits -> wikipedia_edits_raw
 INSERT INTO wikipedia_edits_raw
 SELECT * FROM wikipedia_edits;
+
+-- 2. hive_metastore_audit -> hive_metastore_audit_raw
+INSERT INTO hive_metastore_audit_raw
+SELECT * FROM hive_metastore_audit;

@@ -124,6 +124,10 @@ services:
         condition: service_healthy
       rustfs-init:
         condition: service_completed_successfully
+      # The KafkaAuditListener publishes every metastore event straight to Kafka - doesn't need
+      # to block on it being fully ready (the producer retries internally), just started.
+      kafka:
+        condition: service_started
 
   # ==================== Flink cluster (1.20.5, PyFlink + Kafka/Hive/JDBC connectors baked in) ====================
   jobmanager:
@@ -221,6 +225,8 @@ services:
         /opt/flink/bin/sql-client.sh -f /tmp/bootstrap.sql
         echo "Submitting the PyFlink wikipedia_edit_stats -> ClickHouse bridge job..."
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/wikipedia_stats_to_clickhouse_job.py
+        echo "Submitting the PyFlink hive_metastore_audit -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/hive_metastore_audit_to_clickhouse_job.py
         echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
         tail -f /dev/null
 

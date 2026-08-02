@@ -23,4 +23,18 @@
     <name>javax.jdo.option.ConnectionPassword</name>
     <value>root</value>
   </property>
+
+  <!-- Audit trail: publishes every DDL event to Kafka - see docker/hive-metastore/audit-listener -->
+  <property>
+    <name>hive.metastore.event.listeners</name>
+    <value>com.cdp.hive.audit.KafkaAuditListener</value>
+  </property>
+  <property>
+    <name>hive.metastore.audit.kafka.bootstrap.servers</name>
+    <value>kafka:9092</value>
+  </property>
+  <property>
+    <name>hive.metastore.audit.kafka.topic</name>
+    <value>hive_metastore_audit</value>
+  </property>
 </configuration>
