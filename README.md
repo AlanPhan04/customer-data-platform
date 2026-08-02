@@ -161,6 +161,60 @@ editor above talks to it over its
 [REST API](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/dev/table/sql-gateway/rest/);
 you can also submit SQL interactively with `docker exec -it sql-client /opt/flink/bin/sql-client.sh`.
 
+### Hive Metastore audit trail
+
+Every event Hive Metastore fires — table/database/partition DDL, functions, constraints, config
+changes — is published to Kafka and flows through the same lake/warehouse machinery as the rest
+of the platform, instead of sitting in a log file nobody queries:
+
+```
+Hive Metastore operation
+        │
+        ▼  (KafkaAuditListener, docker/hive-metastore/audit-listener/)
+Kafka topic: hive_metastore_audit
+        │
+        ├──▶ mirrored to RustFS (s3a://raw/hive_metastore_audit) via sql/storage.sql
+        │
+        └──▶ PyFlink bridge (pipeline/processing/hive_metastore_audit_to_clickhouse_job.py)
+                    │
+                    ▼
+             ClickHouse: hive_metastore_audit
+```
+
+**One shape for every event.** `KafkaAuditListener` overrides every method Hive's
+`MetaStoreEventListener` exposes — not just `CREATE`/`DROP`/`ALTER TABLE`, but databases,
+partitions, functions, constraints (primary/foreign key, unique, not-null), and config changes —
+and funnels all of them through a single `publish()` call, so every row in
+`hive_metastore_audit` has exactly the same four columns:
+
+| Column | Meaning |
+|---|---|
+| `event_type` | The Hive event's Java class name (`CreateTableEvent`, `DropFunctionEvent`, `AddPrimaryKeyEvent`, ...) |
+| `subject` | Best-effort identifier for what the event touched — extracted via reflection over the event's own getters (and any nested `Table`/`Database`/`Function` object it exposes), not a hand-written getter per event type. A new Hive event type is captured automatically with no code change needed. |
+| `success` | Whether the underlying operation succeeded |
+| `event_time` | When the listener observed it (UTC) |
+
+Query it like anything else once the stack is up:
+
+```sql
+SELECT event_type, subject, success, event_time
+FROM hive_metastore_audit
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+**It can never fail a Hive operation.** This is a *post*-event listener — by the time any handler
+runs, the underlying operation has already committed in the metastore's database. Hive still
+propagates an exception thrown from a post-event listener back to the client as an RPC failure
+even though the operation succeeded, so every publish is fire-and-forget
+(`KafkaProducer.send()` with a callback, never `.get()`) with every exception caught and logged,
+never rethrown. Verified directly: stop the `kafka` container and run `CREATE TABLE`/`DROP TABLE`
+against `hive_catalog` — both still succeed normally.
+
+The listener class is compiled from `docker/hive-metastore/audit-listener/` in a Maven build
+stage and dropped into `/opt/hive/auxlib`, the same mechanism already used for the MySQL and S3
+driver jars in that image.
+
 ## Project structure
 
 ```
@@ -193,18 +247,10 @@ tests/                        pytest unit tests
   several static reference tables, the analytics table is built with a genuine Flink `TUMBLE`
   table-valued function (1-minute windows, grouped by wiki) rather than a join — a more honestly
   "streaming" showcase of what Flink SQL is for.
-- **A persistent, homogeneous Hive Metastore audit trail.** A custom `MetaStoreEventListener`
-  (`docker/hive-metastore/audit-listener/`, compiled at image-build time and dropped into
-  `/opt/hive/auxlib` the same way the MySQL/S3 driver jars are) publishes **every** event Hive
-  Metastore fires — tables, databases, partitions, functions, constraints, config changes — to a
-  `hive_metastore_audit` Kafka topic, then flows through the same RustFS-mirror and
-  PyFlink→ClickHouse machinery as the rest of the platform rather than a one-off logging path.
-  Every event type lands in the same four-column shape (`event_type`, `subject`, `success`,
-  `event_time`); `subject` is a best-effort identifier pulled out via reflection rather than
-  per-event-type getters, so a new Hive event never needs a schema change to be captured. It's a
-  post-event (not pre-event/blocking) listener, and every publish is fire-and-forget with
-  exceptions swallowed — a Kafka hiccup must never make a Hive operation look like it failed
-  when it actually succeeded.
+- **A homogeneous audit trail, not per-event special-casing.** The Hive Metastore listener
+  (see [below](#hive-metastore-audit-trail)) extracts its `subject` field via reflection instead
+  of hand-writing a getter chain per event type, so covering a new Hive event never needs a
+  schema change.
 - **RustFS, not MinIO.** MinIO's open-source edition was archived in April 2026 — no further free
   images are published. RustFS is an actively-maintained, Apache-2.0, drop-in S3-API replacement.
 - **Flink 1.20.5, not the latest 2.x release.** At time of writing, Flink 2.3 has no
