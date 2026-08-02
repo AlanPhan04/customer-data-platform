@@ -1,19 +1,14 @@
-CREATE TABLE IF NOT EXISTS default.customer_segment_profile
+CREATE TABLE IF NOT EXISTS default.wikipedia_edit_stats
 (
-    customer_id       String,
-    full_name         String,
-    gender            String,
-    age               Nullable(Int32),
-    region            String,
-    preferred_channel String,
-    loyalty_tier      String,
-    loyalty_points    Nullable(Int32),
-    signup_date       Nullable(Date),
-    rfm_score         Nullable(Float64),
-    clv_score         Nullable(Float64),
-    clv_tier          String,
-    segment_tags      Array(String) DEFAULT [],
-    last_updated      DateTime64(3)
+    wiki             String,
+    window_start     DateTime64(3),
+    window_end       DateTime64(3),
+    edit_count       Int64,
+    bot_edit_count   Int64,
+    human_edit_count Int64,
+    unique_editors   Int64,
+    avg_byte_delta   Nullable(Float64),
+    last_updated     DateTime64(3)
 )
 ENGINE = ReplacingMergeTree(last_updated)
-ORDER BY customer_id;
+ORDER BY (wiki, window_start);

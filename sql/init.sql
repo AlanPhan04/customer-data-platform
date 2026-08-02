@@ -1,295 +1,84 @@
 SET execution.checkpointing.interval = 10s;
 SET sql-client.execution.result-mode = TABLEAU;
 
--- ==================== BRONZE (raw, as produced by kafka_producer.py) ====================
+-- ==================== BRONZE (raw, as produced by wikimedia_producer.py) ====================
+-- Shape matches the real Wikimedia EventStreams recentchange payload directly - this is a real
+-- feed, not fabricated data, so there's nothing to invent here.
 
-CREATE TABLE IF NOT EXISTS behavior_events (
-    event_id STRING,
-    customer_id STRING,
-    event_type STRING,
-    `timestamp` TIMESTAMP(3),
-    product_id STRING,
-    device_type STRING,
-    channel STRING,
-    metadata MAP<STRING, STRING>
-)  WITH (
+CREATE TABLE IF NOT EXISTS wikipedia_edits (
+    id BIGINT,
+    `type` STRING,
+    namespace INT,
+    title STRING,
+    `comment` STRING,
+    `user` STRING,
+    bot BOOLEAN,
+    minor BOOLEAN,
+    wiki STRING,
+    server_name STRING,
+    length ROW<`old` INT, `new` INT>,
+    -- meta.dt stays STRING, not TIMESTAMP: 'json.timestamp-format.standard' only applies to
+    -- top-level TIMESTAMP columns, not ones nested inside a ROW - a nested TIMESTAMP here
+    -- silently deserializes to NULL on every record. Parsed explicitly in sql/insert.sql instead.
+    meta ROW<domain STRING, dt STRING, `stream` STRING>
+) WITH (
     'connector' = 'kafka',
-    'topic' = 'behavior_events',
+    'topic' = 'wikipedia_edits',
     'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
+    'properties.group.id' = 'flink-wikipedia-edits-gold',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.map-null-key.mode' = 'LITERAL',
+    'json.ignore-parse-errors' = 'true'
+);
+
+-- ==================== GOLD (cleaned/typed/flattened, populated by sql/insert.sql) ====================
+
+CREATE TABLE IF NOT EXISTS wikipedia_edits_gold (
+    id BIGINT,
+    edit_type STRING,
+    namespace INT,
+    title STRING,
+    editor STRING,
+    is_bot BOOLEAN,
+    is_minor BOOLEAN,
+    wiki STRING,
+    domain STRING,
+    byte_delta INT,
+    event_time TIMESTAMP(3),
+    WATERMARK FOR event_time AS event_time - INTERVAL '5' SECOND
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'wikipedia_edits_gold',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-wikipedia-edit-stats-agg',
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
     'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
+    'json.timestamp-format.standard' = 'ISO-8601'
 );
 
-CREATE TABLE IF NOT EXISTS purchase_events (
-    transaction_id STRING,
-    customer_id STRING,
-    `timestamp` TIMESTAMP(3),
-    store_id STRING,
-    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
-    total_amount STRING,
-    payment_method STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'purchase_events',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
-);
+-- ==================== EDIT STATS (1-minute windowed aggregation, populated by sql/insert.sql) ====================
 
-CREATE TABLE IF NOT EXISTS customer_clv (
-    customer_id STRING,
-    clv_score STRING,
-    clv_tier STRING,
-    calculated_at STRING,
-    model_version STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_clv',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS customer_profile (
-    customer_id STRING,
-    full_name STRING,
-    gender STRING,
-    dob STRING,
-    region STRING,
-    signup_date STRING,
-    preferred_channel STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_profile',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS customer_loyalty (
-    customer_id STRING,
-    tier STRING,
-    loyalty_points STRING,
-    joined_loyalty STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_loyalty',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS product_catalog (
-    product_id STRING,
-    product_name STRING,
-    brand STRING,
-    category STRING,
-    unit_price STRING,
-    is_active STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'product_catalog',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS customer_rfm (
-    customer_id STRING,
-    recency_days STRING,
-    frequency STRING,
-    monetary STRING,
-    score STRING,
-    calculated_at STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_rfm',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
--- ==================== GOLD (cleaned/typed, populated by sql/insert.sql) ====================
-
-CREATE TABLE IF NOT EXISTS behavior_events_gold (
-    event_id STRING,
-    customer_id STRING,
-    event_type STRING,
-    `timestamp` TIMESTAMP(3),
-    product_id STRING,
-    device_type STRING,
-    channel STRING,
-    metadata MAP<STRING, STRING>
-)  WITH (
-    'connector' = 'kafka',
-    'topic' = 'behavior_events_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
-);
-
-CREATE TABLE IF NOT EXISTS purchase_events_gold (
-    transaction_id STRING,
-    customer_id STRING,
-    `timestamp` TIMESTAMP(3),
-    store_id STRING,
-    items ARRAY<ROW<product_id STRING, qty STRING, unit_price STRING>>,
-    total_amount DOUBLE,
-    payment_method STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'purchase_events_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
-);
-
-CREATE TABLE IF NOT EXISTS customer_clv_gold (
-    customer_id STRING,
-    clv_score DOUBLE,
-    clv_tier STRING,
-    calculated_at TIMESTAMP(3),
-    model_version STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_clv_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
-);
-
-CREATE TABLE IF NOT EXISTS customer_profile_gold (
-    customer_id STRING,
-    full_name STRING,
-    gender STRING,
-    dob DATE,
-    region STRING,
-    signup_date DATE,
-    preferred_channel STRING
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_profile_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS customer_loyalty_gold (
-    customer_id STRING,
-    tier STRING,
-    loyalty_points INT,
-    joined_loyalty DATE
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_loyalty_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS product_catalog_gold (
-    product_id STRING,
-    product_name STRING,
-    brand STRING,
-    category STRING,
-    unit_price DOUBLE,
-    is_active BOOLEAN
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'product_catalog_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true'
-);
-
-CREATE TABLE IF NOT EXISTS customer_rfm_gold (
-    customer_id STRING,
-    recency_days INT,
-    frequency INT,
-    monetary DOUBLE,
-    score DOUBLE,
-    calculated_at TIMESTAMP(3)
-) WITH (
-    'connector' = 'kafka',
-    'topic' = 'customer_rfm_gold',
-    'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
-    'scan.startup.mode' = 'earliest-offset',
-    'format' = 'json',
-    'json.map-null-key.mode' = 'LITERAL',
-    'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
-);
-
--- ==================== SEGMENT PROFILE (joined view, populated by sql/insert.sql) ====================
-
-CREATE TABLE IF NOT EXISTS customer_segment_profile (
-    customer_id STRING,
-    full_name STRING,
-    gender STRING,
-    age INT,
-    region STRING,
-    preferred_channel STRING,
-    loyalty_tier STRING,
-    loyalty_points INT,
-    signup_date DATE,
-    rfm_score DOUBLE,
-    clv_score DOUBLE,
-    clv_tier STRING,
-    segment_tags ARRAY<STRING>,
+CREATE TABLE IF NOT EXISTS wikipedia_edit_stats (
+    wiki STRING,
+    window_start TIMESTAMP(3),
+    window_end TIMESTAMP(3),
+    edit_count BIGINT,
+    bot_edit_count BIGINT,
+    human_edit_count BIGINT,
+    unique_editors BIGINT,
+    avg_byte_delta DOUBLE,
     last_updated TIMESTAMP(3)
 ) WITH (
     'connector' = 'kafka',
-    'topic' = 'customer_segment_profile',
+    'topic' = 'wikipedia_edit_stats',
     'properties.bootstrap.servers' = 'kafka:9092',
-    'properties.group.id' = 'flink-sql-group',
+    'properties.group.id' = 'flink-wikipedia-edit-stats',
     'scan.startup.mode' = 'earliest-offset',
     'format' = 'json',
     'json.map-null-key.mode' = 'LITERAL',
     'json.ignore-parse-errors' = 'true',
-    'json.timestamp-format.standard' = 'SQL'
+    'json.timestamp-format.standard' = 'ISO-8601'
 );

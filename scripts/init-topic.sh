@@ -15,21 +15,9 @@ RESET=false
 [ "$1" = "--reset" ] && RESET=true
 
 TOPICS=(
-  behavior_events
-  purchase_events
-  customer_profile
-  customer_loyalty
-  product_catalog
-  customer_rfm
-  customer_clv
-  behavior_events_gold
-  purchase_events_gold
-  customer_profile_gold
-  customer_loyalty_gold
-  product_catalog_gold
-  customer_rfm_gold
-  customer_clv_gold
-  customer_segment_profile
+  wikipedia_edits
+  wikipedia_edits_gold
+  wikipedia_edit_stats
 )
 
 EXISTING=$("$BIN/kafka-topics.sh" --bootstrap-server "$BOOTSTRAP" --list)
