@@ -1,0 +1,322 @@
+# Pinned explicitly so volume/project namespacing stays stable regardless of what directory
+# this repo is checked out into (Compose otherwise derives it from the directory name).
+name: customer-data-platform
+
+services:
+  # ==================== Kafka (KRaft, no ZooKeeper) ====================
+  kafka:
+    image: apache/kafka:4.3.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_NUM_PARTITIONS: 3
+
+  kafka-init:
+    image: apache/kafka:4.3.1
+    container_name: kafka-init
+    depends_on:
+      - kafka
+    volumes:
+      - ./scripts/init-topic.sh:/init-topic.sh
+    environment:
+      KAFKA_BOOTSTRAP_SERVER: kafka:9092
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1; do sleep 2; done
+        bash /init-topic.sh
+
+  # ==================== Object storage (RustFS, MinIO's S3-API-compatible successor) ====================
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: rustfs
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfs-data:/data
+
+  # hive-metastore's fs.defaultFS is s3a://raw (docker/hive-metastore/hive-conf/core-site.xml), so the
+  # bucket must exist before it starts, or metastore init fails with "Bucket raw does not exist".
+  rustfs-init:
+    image: minio/mc:latest
+    container_name: rustfs-init
+    depends_on:
+      - rustfs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set rustfs http://rustfs:9000 rustfsadmin rustfsadmin; do sleep 2; done
+        mc mb -p rustfs/raw || true
+
+  # ==================== Hive Metastore (Flink's persistent catalog) ====================
+  mysql:
+    image: mysql:lts
+    container_name: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: metastore
+    ports:
+      - "3307:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+  hive-metastore:
+    build:
+      context: docker/hive-metastore
+      dockerfile: Dockerfile
+    image: cdp-hive-metastore:3.1.3
+    container_name: hive-metastore
+    entrypoint: ["/bin/bash", "/init.sh"]
+    environment:
+      HIVE_METASTORE_DATABASE_HOST: mysql
+      HIVE_METASTORE_DATABASE_PORT_NUMBER: 3306
+      HIVE_METASTORE_DATABASE_NAME: metastore
+      HIVE_METASTORE_DATABASE_USER: root
+      HIVE_METASTORE_DATABASE_PASSWORD: root
+      HIVE_AUX_JARS_PATH: /opt/hive/auxlib
+    volumes:
+      - ./docker/hive-metastore/hive-conf:/opt/hive/conf
+      - ./scripts/init-hive-metastore.sh:/init.sh
+    ports:
+      - "9083:9083"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+
+  # ==================== Flink cluster (1.20.5, PyFlink + Kafka/Hive/JDBC connectors baked in) ====================
+  jobmanager:
+    build:
+      context: docker/flink
+      dockerfile: Dockerfile
+    image: cdp-flink:1.20.5
+    container_name: jobmanager
+    ports:
+      - "8081:8081"
+    command: jobmanager
+    environment:
+      # docker-entrypoint.sh rewrites its own flink-conf.yaml in place from this - a bind
+      # mount here would let jobmanager and taskmanager corrupt each other's copy.
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        taskmanager.numberOfTaskSlots: 40
+        jobmanager.memory.process.size: 1600m
+        taskmanager.memory.process.size: 3072m
+        security.delegation.tokens.enabled: false
+        s3.access-key: rustfsadmin
+        s3.secret-key: rustfsadmin
+        s3.endpoint: http://rustfs:9000
+        s3.path.style.access: true
+        fs.s3a.path.style.access: true
+        fs.s3a.endpoint: http://rustfs:9000
+        fs.s3a.access.key: rustfsadmin
+        fs.s3a.secret.key: rustfsadmin
+    volumes:
+      - ./docker/hive-metastore/hive-conf:/opt/hive/conf
+    depends_on:
+      - kafka
+      - rustfs
+
+  taskmanager:
+    image: cdp-flink:1.20.5
+    container_name: taskmanager
+    command: taskmanager
+    scale: 1
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        taskmanager.numberOfTaskSlots: 40
+        jobmanager.memory.process.size: 1600m
+        taskmanager.memory.process.size: 3072m
+        security.delegation.tokens.enabled: false
+        s3.access-key: rustfsadmin
+        s3.secret-key: rustfsadmin
+        s3.endpoint: http://rustfs:9000
+        s3.path.style.access: true
+        fs.s3a.path.style.access: true
+        fs.s3a.endpoint: http://rustfs:9000
+        fs.s3a.access.key: rustfsadmin
+        fs.s3a.secret.key: rustfsadmin
+    volumes:
+      - ./docker/hive-metastore/hive-conf:/opt/hive/conf
+    depends_on:
+      - jobmanager
+
+  # One-shot bootstrap: registers bronze/gold/raw tables and starts the streaming
+  # bronze->gold->segment SQL jobs, then stays up as a query-submission shell.
+  sql-client:
+    image: cdp-flink:1.20.5
+    container_name: sql-client
+    volumes:
+      - ./docker/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./docker/hive-metastore/hive-conf:/opt/hive/conf
+      - ./sql:/opt/sql
+      - ./pipeline/processing:/opt/pyflink_jobs
+    depends_on:
+      jobmanager:
+        condition: service_started
+      hive-metastore:
+        condition: service_started
+      clickhouse:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        echo "Waiting for jobmanager REST API..."
+        until curl -sf http://jobmanager:8081/overview > /dev/null; do sleep 2; done
+        echo "Waiting for Hive Metastore..."
+        until (echo > /dev/tcp/hive-metastore/9083) 2>/dev/null; do sleep 2; done
+        echo "Waiting for ClickHouse (MySQL protocol port)..."
+        until (echo > /dev/tcp/clickhouse/9004) 2>/dev/null; do sleep 2; done
+        echo "Running bootstrap (bronze/gold tables, Hive/RustFS mirror, streaming inserts)..."
+        # Kafka tables from init.sql live in the default in-memory catalog, so all three
+        # scripts must run in one sql-client session - separate -f invocations don't share state.
+        cat /opt/sql/init.sql /opt/sql/storage.sql /opt/sql/insert.sql > /tmp/bootstrap.sql
+        /opt/flink/bin/sql-client.sh -f /tmp/bootstrap.sql
+        echo "Submitting the PyFlink customer_segment_profile -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/segment_to_clickhouse_job.py
+        echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
+        tail -f /dev/null
+
+  # ==================== Flink SQL query submission (not Hue) ====================
+  # Zeppelin 0.12.1 (latest release) hard-codes Flink shim support only through 1.17 -
+  # confirmed by decompiling its FlinkShims class - so it can't drive our 1.20.5 cluster.
+  # Flink's own SQL Gateway ships in the same image/version, so there's no compatibility
+  # gap: any HiveServer2/REST client (Flink's own `bin/sql-client.sh -e gateway` or plain
+  # REST calls) can submit SQL against the running session cluster through it.
+  sql-gateway:
+    image: cdp-flink:1.20.5
+    container_name: sql-gateway
+    ports:
+      - "8083:8083"
+    volumes:
+      - ./docker/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./docker/hive-metastore/hive-conf:/opt/hive/conf
+    depends_on:
+      - jobmanager
+    command:
+      - bash
+      - -c
+      - |
+        /opt/flink/bin/sql-gateway.sh start-foreground \
+          -Dsql-gateway.endpoint.rest.address=0.0.0.0 \
+          -Dsql-gateway.endpoint.rest.port=8083
+
+  # Small purpose-built web SQL editor (Hue-style, but not Hue) that talks to both
+  # the Flink SQL Gateway above and ClickHouse directly - see docker/query-editor/app.py.
+  query-editor:
+    build:
+      context: docker/query-editor
+      dockerfile: Dockerfile
+    image: cdp-query-editor:latest
+    container_name: query-editor
+    ports:
+      - "8090:8090"
+    environment:
+      FLINK_GATEWAY_URL: http://sql-gateway:8083
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse
+    depends_on:
+      - sql-gateway
+      - clickhouse
+
+  # CloudBeaver (existing tool, not custom-built) for ClickHouse specifically - it has a
+  # native ClickHouse driver. It can't reach Flink SQL Gateway: CE has no way to register a
+  # brand-new custom JDBC driver without rebuilding from source (verified via its GraphQL
+  # API - no driver-creation mutation exists, and "generic:*" drivers are baked in at build
+  # time). Needs a one-time first-boot setup wizard at http://localhost:8979 (create an admin
+  # login, ~30s) - CloudBeaver CE's configurationMode gate isn't skippable via env vars or
+  # config files despite what its docs imply, confirmed by testing directly against the image.
+  cloudbeaver:
+    image: dbeaver/cloudbeaver:latest
+    container_name: cloudbeaver
+    ports:
+      - "8979:8978"
+    volumes:
+      - cloudbeaver-data:/opt/cloudbeaver/workspace
+    depends_on:
+      - clickhouse
+
+  # ==================== ClickHouse (serving layer for gold data) ====================
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9002:9000"
+      - "9004:9004"
+    environment:
+      # Recent images refuse network access for the default user unless a password is set.
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - ./docker/clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - clickhouse-data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    restart: unless-stopped
+
+  # ==================== Superset (BI layer, replaces Metabase) ====================
+  superset:
+    image: apache/superset:6.1.0
+    container_name: superset
+    ports:
+      - "8088:8088"
+    environment:
+      SUPERSET_SECRET_KEY: "dev-only-change-me"
+    depends_on:
+      - clickhouse
+    user: root
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        uv pip install --python /app/.venv/bin/python3 clickhouse-connect
+        superset db upgrade
+        superset fab create-admin --username admin --firstname Admin --lastname User --email admin@example.com --password admin || true
+        superset init
+        superset set-database-uri -d "ClickHouse CDP" -u "clickhousedb://default:clickhouse@clickhouse:8123/default" || true
+        superset run -h 0.0.0.0 -p 8088
+
+volumes:
+  rustfs-data:
+  mysql-data:
+  clickhouse-data:
+  cloudbeaver-data:
+
+# Compose's default network name is "<project>_default" - the underscore breaks Hive's
+# metastore client, which does a reverse-DNS canonicalization of hive-metastore's hostname
+# and then fails java.net.URI parsing on the resulting "hive-metastore.configs_default".
+# Naming it explicitly (no underscore) avoids that.
+networks:
+  default:
+    name: cdpnet
