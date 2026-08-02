@@ -1,9 +1,12 @@
+import os
 import random
 import uuid
 from datetime import datetime, timedelta
 import json
 
-DATA_PATH = "C:\\Users\\Alan Phan\\Desktop\\Bach Khoa Studies\\Tools\\DataPlatform\\customer-data-platform\\data\\raw"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA_PATH = os.path.join(REPO_ROOT, "data", "raw")
+os.makedirs(DATA_PATH, exist_ok=True)
 random.seed(1234)
 # Helper functions
 def random_date(start, end):
@@ -50,7 +53,7 @@ for pid in product_ids:
         "is_active": str(random.choice([True, True, False]))
     })
 
-with open(f"{DATA_PATH}\\product_catalog.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "product_catalog.json"), 'w') as f:
     json.dump(product_catalog, f, indent=4)
 
 # customer_profile & loyalty_data
@@ -73,10 +76,10 @@ for cid in customer_ids:
     customer_profile.append(profile)
     loyalty_data.append(loyalty)
 
-with open(f"{DATA_PATH}\\customer_profile.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "customer_profile.json"), 'w') as f:
     json.dump(customer_profile, f, indent=4)
 
-with open(f"{DATA_PATH}\\loyalty_data.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "loyalty_data.json"), 'w') as f:
     json.dump(loyalty_data, f, indent=4)
 
 # purchase_events
@@ -94,7 +97,7 @@ for _ in range(100000):
         "payment_method": random.choice(["cash", "card", "e-wallet"])
     })
 
-with open(f"{DATA_PATH}\\purchase_events.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "purchase_events.json"), 'w') as f:
     json.dump(purchase_events, f, indent=4)
 
 # behavior_events
@@ -111,7 +114,7 @@ for _ in range(100000):
         "metadata": {"ref": "promo2025"}
     })
 
-with open(f"{DATA_PATH}\\behavior_events.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "behavior_events.json"), 'w') as f:
     json.dump(behavior_events, f, indent=4)
 
 # rfm_scores & clv_scores
@@ -134,10 +137,10 @@ for cid in customer_ids:
     rfm_scores.append(rfm)
     clv_scores.append(clv)
 
-with open(f"{DATA_PATH}\\rfm_scores.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "rfm_scores.json"), 'w') as f:
     json.dump(rfm_scores, f, indent=4)
 
-with open(f"{DATA_PATH}\\clv_scores.json", 'w') as f:
+with open(os.path.join(DATA_PATH, "clv_scores.json"), 'w') as f:
     json.dump(clv_scores, f, indent=4)
 
 # Return as dictionary for export
