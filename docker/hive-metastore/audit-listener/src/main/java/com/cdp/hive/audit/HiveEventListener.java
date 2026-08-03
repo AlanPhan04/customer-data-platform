@@ -52,9 +52,13 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Publishes every Hive Metastore event to Kafka for audit purposes, using one homogeneous
- * JSON shape regardless of event type: event_type, subject, success, event_time. `subject`
- * is a best-effort identifier (table/db/function/... name) pulled out via reflection instead
- * of per-type getters, so adding coverage for a new event type never needs a schema change.
+ * JSON shape regardless of event type: event_type, details, success, event_time. `details` is
+ * the event's full payload, not a boiled-down identifier: every top-level getter on the event
+ * object (getTable(), getPartitions(), getOldTable()/getNewTable(), ...) is captured, leaning
+ * on Thrift's own generated toString() - which already recursively renders every field of
+ * nested objects like Table/StorageDescriptor/Partition - so this is the real, complete event
+ * content rather than a hand-picked subset. It's still reflection-driven, not per-event-type
+ * code, so adding coverage for a new event type never needs a schema change.
  *
  * Overrides every method org.apache.hadoop.hive.metastore.MetaStoreEventListener declares in
  * Hive 3.1.3 - the full set was confirmed with `javap -p` against the real
@@ -67,9 +71,9 @@ import org.slf4j.LoggerFactory;
  * despite that, so every publish is fire-and-forget and every exception is swallowed - a
  * Kafka outage must never make a Hive operation look like it failed.
  */
-public class KafkaAuditListener extends MetaStoreEventListener {
+public class HiveEventListener extends MetaStoreEventListener {
 
-    private static final Logger LOG = LoggerFactory.getLogger(KafkaAuditListener.class);
+    private static final Logger LOG = LoggerFactory.getLogger(HiveEventListener.class);
 
     // Flink's JSON format 'ISO-8601' timestamp parser expects the same shape Flink itself
     // writes (no trailing 'Z' UTC designator) - Instant.toString() includes one, which
@@ -81,7 +85,7 @@ public class KafkaAuditListener extends MetaStoreEventListener {
     private final KafkaProducer<String, String> producer;
     private final String topic;
 
-    public KafkaAuditListener(Configuration config) {
+    public HiveEventListener(Configuration config) {
         super(config);
         String bootstrapServers = config.get("hive.metastore.audit.kafka.bootstrap.servers", "kafka:9092");
         this.topic = config.get("hive.metastore.audit.kafka.topic", "hive_metastore_audit");
@@ -179,11 +183,10 @@ public class KafkaAuditListener extends MetaStoreEventListener {
         String eventType = event.getClass().getSimpleName();
         try {
             boolean success = event.getStatus();
-            String subject = describeSubject(event);
+            String details = buildDetails(event);
             String json = String.format(
-                "{\"event_type\":\"%s\",\"subject\":%s,\"success\":%b,\"event_time\":\"%s\"}",
-                escape(eventType), subject == null ? "null" : "\"" + escape(subject) + "\"",
-                success, EVENT_TIME_FORMAT.format(Instant.now())
+                "{\"event_type\":\"%s\",\"details\":%s,\"success\":%b,\"event_time\":\"%s\"}",
+                escape(eventType), quote(details), success, EVENT_TIME_FORMAT.format(Instant.now())
             );
             producer.send(new ProducerRecord<>(topic, eventType, json), (metadata, exception) -> {
                 if (exception != null) {
@@ -196,56 +199,48 @@ public class KafkaAuditListener extends MetaStoreEventListener {
     }
 
     /**
-     * Best-effort identifier for whatever this event is about. Tries well-known identity
-     * getters directly on the event first (several event classes expose convenience methods
-     * like getTableName() alongside the full Thrift object), then falls back to the same
-     * getters on any nested Table/Database/Function/... object the event exposes. Reflection
-     * keeps this generic across every event type above instead of needing a per-type branch.
+     * The event's full payload as a JSON object, itself embedded as a string value in the
+     * outer envelope (Flink/ClickHouse need a fixed schema, so a variable-shape nested object
+     * per event type can't be its own typed column - it's carried as JSON text instead).
+     *
+     * Every top-level getter on the event is included (getTable(), getOldTable()/getNewTable(),
+     * getPartitions(), getFunction(), ...) except getClass()/getStatus() (Java plumbing /
+     * already the sibling `success` field) and getHandler()/getIHMSHandler() (the metastore
+     * server's own internal handler object - an identity hashcode, not event data). Nested
+     * Hive/Thrift objects (Table, StorageDescriptor, Partition, ...) are rendered with their
+     * own toString(), which Thrift's codegen already implements as a complete recursive dump
+     * of every set field - so this is the real event content, not a hand-picked summary,
+     * without reimplementing Thrift's own serialization.
      */
-    private static String describeSubject(ListenerEvent event) {
-        String direct = tryIdentityGetters(event);
-        if (direct != null) {
-            return direct;
-        }
+    private static String buildDetails(ListenerEvent event) {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
         for (Method m : event.getClass().getMethods()) {
             if (m.getParameterCount() != 0 || !m.getName().startsWith("get")) {
                 continue;
             }
-            if (m.getName().equals("getStatus") || m.getName().equals("getClass")) {
+            String name = m.getName();
+            // getClass/getStatus are noise (Java plumbing / already the sibling `success`
+            // field); getHandler/getIHMSHandler return the metastore server's own internal
+            // handler object - a Java identity hashcode, not event data, and it'd repeat
+            // verbatim on every single event.
+            if (name.equals("getClass") || name.equals("getStatus")
+                    || name.equals("getHandler") || name.equals("getIHMSHandler")) {
                 continue;
             }
             Object value = safeInvoke(event, m);
-            if (value == null || value.getClass().isPrimitive() || value instanceof String
-                    || value instanceof Number || value instanceof Boolean) {
+            if (value == null) {
                 continue;
             }
-            String nested = tryIdentityGetters(value);
-            if (nested != null) {
-                return nested;
+            if (!first) {
+                sb.append(',');
             }
+            first = false;
+            String field = Character.toLowerCase(name.charAt(3)) + name.substring(4);
+            sb.append(quote(field)).append(':').append(quote(safeToString(value)));
         }
-        return null;
-    }
-
-    private static String tryIdentityGetters(Object target) {
-        for (String name : new String[] {
-                "getTableName", "getDbName", "getDatabaseName", "getFunctionName", "getName",
-                "getCatName", "getSchemaName", "getTxnId",
-        }) {
-            try {
-                Method m = target.getClass().getMethod(name);
-                Object value = m.invoke(target);
-                if (value instanceof String && !((String) value).isEmpty()) {
-                    return (String) value;
-                }
-                if (value instanceof Number) {
-                    return String.valueOf(value);
-                }
-            } catch (Exception ignore) {
-                // this getter doesn't apply to this object - try the next one
-            }
-        }
-        return null;
+        sb.append('}');
+        return sb.toString();
     }
 
     private static Object safeInvoke(Object target, Method m) {
@@ -256,7 +251,20 @@ public class KafkaAuditListener extends MetaStoreEventListener {
         }
     }
 
+    private static String safeToString(Object value) {
+        try {
+            return String.valueOf(value);
+        } catch (Exception e) {
+            return "<toString() failed: " + e + ">";
+        }
+    }
+
+    private static String quote(String value) {
+        return "\"" + escape(value) + "\"";
+    }
+
     private static String escape(String value) {
-        return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
+        return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
     }
 }

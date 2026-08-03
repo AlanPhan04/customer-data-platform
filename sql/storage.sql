@@ -62,19 +62,20 @@ CREATE TABLE IF NOT EXISTS wikipedia_edits_raw (
   'auto-compaction' = 'false'
 );
 
--- ==================== Hive Metastore audit trail (every event) ====================
--- Published by the KafkaAuditListener (docker/hive-metastore/audit-listener) on every event
+-- ==================== Hive Metastore audit trail (every event, full payload) ====================
+-- Published by the HiveEventListener (docker/hive-metastore/audit-listener) on every event
 -- Hive Metastore fires - tables, databases, partitions, functions, constraints, config
 -- changes. One homogeneous shape for all of them: event_type (the event's Java class name),
--- subject (best-effort identifier, reflection-extracted so new event types need no schema
--- change), success, event_time. Already flat and correctly typed by the listener itself, so
--- there's no bronze->gold cast step needed here - this bronze table is both mirrored to
--- RustFS below and read directly by the PyFlink->ClickHouse bridge job
--- (pipeline/processing/hive_metastore_audit_to_clickhouse_job.py).
+-- details (the event's full payload - every getter on the event, including nested
+-- Table/StorageDescriptor/Partition/... objects rendered via Thrift's own recursive
+-- toString() - as a JSON-encoded string, not a boiled-down identifier), success, event_time.
+-- Already flat and correctly typed by the listener itself, so there's no bronze->gold cast
+-- step needed here - this bronze table is both mirrored to RustFS below and read directly by
+-- the PyFlink->ClickHouse bridge job (pipeline/processing/hive_metastore_audit_to_clickhouse_job.py).
 
 CREATE TABLE IF NOT EXISTS hive_metastore_audit (
     event_type STRING,
-    subject STRING,
+    details STRING,
     success BOOLEAN,
     event_time STRING
 ) WITH (
@@ -89,7 +90,7 @@ CREATE TABLE IF NOT EXISTS hive_metastore_audit (
 
 CREATE TABLE IF NOT EXISTS hive_metastore_audit_raw (
     event_type STRING,
-    subject STRING,
+    details STRING,
     success BOOLEAN,
     event_time STRING
 ) WITH (

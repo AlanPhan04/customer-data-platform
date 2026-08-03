@@ -1,11 +1,12 @@
 """PyFlink Table API job: streams hive_metastore_audit from Kafka into ClickHouse.
 
-hive_metastore_audit is published straight from the KafkaAuditListener
+hive_metastore_audit is published straight from the HiveEventListener
 (docker/hive-metastore/audit-listener) on every Hive Metastore event - tables, databases,
 partitions, functions, constraints, config changes, all in one homogeneous shape (event_type,
-subject, success, event_time). Already flat and correctly typed, so unlike
-wikipedia_edit_stats there's no Flink SQL cast/aggregation step upstream of this job. It reads
-the bronze Kafka topic directly and bridges it into ClickHouse so the audit trail is
+details, success, event_time). `details` is the event's full payload (every getter on the
+event, JSON-encoded) rather than a boiled-down identifier. Already flat and correctly typed,
+so unlike wikipedia_edit_stats there's no Flink SQL cast/aggregation step upstream of this job.
+It reads the bronze Kafka topic directly and bridges it into ClickHouse so the audit trail is
 queryable there too.
 
 Run inside the Flink cluster (jars for kafka/jdbc/mysql-connector-j already live in
@@ -30,7 +31,7 @@ def main():
     t_env.execute_sql(f"""
         CREATE TABLE hive_metastore_audit_src (
             event_type STRING,
-            subject    STRING,
+            details    STRING,
             success    BOOLEAN,
             event_time TIMESTAMP(3)
         ) WITH (
@@ -48,7 +49,7 @@ def main():
     t_env.execute_sql(f"""
         CREATE TABLE hive_metastore_audit_sink (
             event_type STRING,
-            subject    STRING,
+            details    STRING,
             success    BOOLEAN,
             event_time TIMESTAMP(3)
         ) WITH (
@@ -67,7 +68,7 @@ def main():
     # waiting on it) hung indefinitely.
     t_env.execute_sql("""
         INSERT INTO hive_metastore_audit_sink
-        SELECT event_type, subject, success, event_time
+        SELECT event_type, details, success, event_time
         FROM hive_metastore_audit_src
     """)
 

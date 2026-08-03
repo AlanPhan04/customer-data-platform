@@ -104,15 +104,18 @@ script doesn't require a rebuild.
   repo meant to `docker compose up` with zero setup. EventStreams needs no auth at all.
 
 **Hive Metastore audit trail**: `docker/hive-metastore/audit-listener/` (a tiny Maven project,
-compiled in the Hive Metastore Dockerfile's build stage) implements `KafkaAuditListener`, a
+compiled in the Hive Metastore Dockerfile's build stage) implements `HiveEventListener`, a
 `MetaStoreEventListener` registered via `hive.metastore.event.listeners` in
-`docker/hive-metastore/hive-conf/hive-site.xml`. It overrides every event method the base class
-has (tables, databases, partitions, functions, constraints, config changes — not just DDL) and
-funnels all of them through one `publish(ListenerEvent)` method, so every event type produces the
-same four-field JSON shape: `event_type` (the event's Java class simple name), `subject`
-(best-effort identifier, extracted via reflection over the event's own getters and any nested
-Table/Database/Function object rather than per-type code — this is what keeps new event types
-from ever needing a schema change), `success`, `event_time`. It publishes to the
+`docker/hive-metastore/hive-conf/hive-site.xml`. It overrides all 32 methods the base class
+declares in Hive 3.1.3 (confirmed via `javap` against the real jar, not assumed — see the
+`docker/hive-metastore/audit-listener/pom.xml` comment) and funnels all of them through one
+`publish(ListenerEvent)` method, so every event type produces the same four-field JSON shape:
+`event_type` (the event's Java class simple name), `details` (the event's **full payload**,
+extracted via reflection over every getter on the event object rather than per-type code —
+nested Hive/Thrift objects like Table/StorageDescriptor/Partition are rendered with their own
+`toString()`, which Thrift's codegen already implements as a complete recursive field dump, so
+this is the real event content rather than a hand-picked identifier; new event types are
+captured automatically with no schema change), `success`, `event_time`. It publishes to the
 `hive_metastore_audit` Kafka topic, which flows through the same pipeline shape as everything
 else: mirrored to RustFS via `sql/storage.sql`, and bridged into ClickHouse by
 `pipeline/processing/hive_metastore_audit_to_clickhouse_job.py`. Because it's a post-event

@@ -163,14 +163,16 @@ you can also submit SQL interactively with `docker exec -it sql-client /opt/flin
 
 ### Hive Metastore audit trail
 
-Every event Hive Metastore fires — table/database/partition DDL, functions, constraints, config
-changes — is published to Kafka and flows through the same lake/warehouse machinery as the rest
-of the platform, instead of sitting in a log file nobody queries:
+Every event Hive Metastore can fire — all 32 methods `MetaStoreEventListener` declares in Hive
+3.1.3, confirmed with `javap` against the real jar rather than assumed: table/database/partition
+DDL, functions, constraints, the ISchema/SchemaVersion schema registry, catalogs, ACID
+transactions, config changes — is published to Kafka and flows through the same lake/warehouse
+machinery as the rest of the platform, instead of sitting in a log file nobody queries:
 
 ```
 Hive Metastore operation
         │
-        ▼  (KafkaAuditListener, docker/hive-metastore/audit-listener/)
+        ▼  (HiveEventListener, docker/hive-metastore/audit-listener/)
 Kafka topic: hive_metastore_audit
         │
         ├──▶ mirrored to RustFS (s3a://raw/hive_metastore_audit) via sql/storage.sql
@@ -181,23 +183,22 @@ Kafka topic: hive_metastore_audit
              ClickHouse: hive_metastore_audit
 ```
 
-**One shape for every event.** `KafkaAuditListener` overrides every method Hive's
-`MetaStoreEventListener` exposes — not just `CREATE`/`DROP`/`ALTER TABLE`, but databases,
-partitions, functions, constraints (primary/foreign key, unique, not-null), and config changes —
-and funnels all of them through a single `publish()` call, so every row in
-`hive_metastore_audit` has exactly the same four columns:
+**One shape for every event, and it's the full event — not a summary.** `HiveEventListener`
+overrides every method Hive's `MetaStoreEventListener` exposes and funnels all of them through a
+single `publish()` call, so every row in `hive_metastore_audit` has exactly the same four
+columns:
 
 | Column | Meaning |
 |---|---|
 | `event_type` | The Hive event's Java class name (`CreateTableEvent`, `DropFunctionEvent`, `AddPrimaryKeyEvent`, ...) |
-| `subject` | Best-effort identifier for what the event touched — extracted via reflection over the event's own getters (and any nested `Table`/`Database`/`Function` object it exposes), not a hand-written getter per event type. A new Hive event type is captured automatically with no code change needed. |
+| `details` | The event's **full payload** as a JSON string — every getter on the event object (`getTable()`, `getOldTable()`/`getNewTable()`, `getPartitions()`, `getFunction()`, ...), extracted via reflection rather than hand-written per event type, so a new Hive event is captured automatically with no code change needed. Nested Hive/Thrift objects (`Table`, `StorageDescriptor`, `Partition`, ...) are rendered with their own `toString()`, which Thrift's codegen already implements as a complete recursive dump of every set field — the real event content, not a boiled-down identifier. |
 | `success` | Whether the underlying operation succeeded |
 | `event_time` | When the listener observed it (UTC) |
 
 Query it like anything else once the stack is up:
 
 ```sql
-SELECT event_type, subject, success, event_time
+SELECT event_type, details, success, event_time
 FROM hive_metastore_audit
 ORDER BY event_time DESC
 LIMIT 20;
@@ -248,9 +249,9 @@ tests/                        pytest unit tests
   table-valued function (1-minute windows, grouped by wiki) rather than a join — a more honestly
   "streaming" showcase of what Flink SQL is for.
 - **A homogeneous audit trail, not per-event special-casing.** The Hive Metastore listener
-  (see [below](#hive-metastore-audit-trail)) extracts its `subject` field via reflection instead
-  of hand-writing a getter chain per event type, so covering a new Hive event never needs a
-  schema change.
+  (see [below](#hive-metastore-audit-trail)) extracts its `details` field — the event's full
+  payload — via reflection instead of hand-writing a getter chain per event type, so covering a
+  new Hive event never needs a schema change.
 - **RustFS, not MinIO.** MinIO's open-source edition was archived in April 2026 — no further free
   images are published. RustFS is an actively-maintained, Apache-2.0, drop-in S3-API replacement.
 - **Flink 1.20.5, not the latest 2.x release.** At time of writing, Flink 2.3 has no
