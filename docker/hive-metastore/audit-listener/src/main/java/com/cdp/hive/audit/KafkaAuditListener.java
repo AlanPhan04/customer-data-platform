@@ -1,6 +1,7 @@
 package com.cdp.hive.audit;
 
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -8,25 +9,40 @@ import java.util.Properties;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.MetaStoreEventListener;
+import org.apache.hadoop.hive.metastore.events.AbortTxnEvent;
 import org.apache.hadoop.hive.metastore.events.AddForeignKeyEvent;
 import org.apache.hadoop.hive.metastore.events.AddNotNullConstraintEvent;
 import org.apache.hadoop.hive.metastore.events.AddPartitionEvent;
 import org.apache.hadoop.hive.metastore.events.AddPrimaryKeyEvent;
+import org.apache.hadoop.hive.metastore.events.AddSchemaVersionEvent;
 import org.apache.hadoop.hive.metastore.events.AddUniqueConstraintEvent;
+import org.apache.hadoop.hive.metastore.events.AllocWriteIdEvent;
+import org.apache.hadoop.hive.metastore.events.AlterCatalogEvent;
+import org.apache.hadoop.hive.metastore.events.AlterDatabaseEvent;
+import org.apache.hadoop.hive.metastore.events.AlterISchemaEvent;
 import org.apache.hadoop.hive.metastore.events.AlterPartitionEvent;
+import org.apache.hadoop.hive.metastore.events.AlterSchemaVersionEvent;
 import org.apache.hadoop.hive.metastore.events.AlterTableEvent;
+import org.apache.hadoop.hive.metastore.events.CommitTxnEvent;
 import org.apache.hadoop.hive.metastore.events.ConfigChangeEvent;
+import org.apache.hadoop.hive.metastore.events.CreateCatalogEvent;
 import org.apache.hadoop.hive.metastore.events.CreateDatabaseEvent;
 import org.apache.hadoop.hive.metastore.events.CreateFunctionEvent;
+import org.apache.hadoop.hive.metastore.events.CreateISchemaEvent;
 import org.apache.hadoop.hive.metastore.events.CreateTableEvent;
+import org.apache.hadoop.hive.metastore.events.DropCatalogEvent;
 import org.apache.hadoop.hive.metastore.events.DropConstraintEvent;
 import org.apache.hadoop.hive.metastore.events.DropDatabaseEvent;
 import org.apache.hadoop.hive.metastore.events.DropFunctionEvent;
+import org.apache.hadoop.hive.metastore.events.DropISchemaEvent;
 import org.apache.hadoop.hive.metastore.events.DropPartitionEvent;
+import org.apache.hadoop.hive.metastore.events.DropSchemaVersionEvent;
 import org.apache.hadoop.hive.metastore.events.DropTableEvent;
 import org.apache.hadoop.hive.metastore.events.InsertEvent;
 import org.apache.hadoop.hive.metastore.events.ListenerEvent;
 import org.apache.hadoop.hive.metastore.events.LoadPartitionDoneEvent;
+import org.apache.hadoop.hive.metastore.events.OpenTxnEvent;
+import org.apache.hadoop.hive.metastore.tools.SQLGenerator;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -39,6 +55,12 @@ import org.slf4j.LoggerFactory;
  * JSON shape regardless of event type: event_type, subject, success, event_time. `subject`
  * is a best-effort identifier (table/db/function/... name) pulled out via reflection instead
  * of per-type getters, so adding coverage for a new event type never needs a schema change.
+ *
+ * Overrides every method org.apache.hadoop.hive.metastore.MetaStoreEventListener declares in
+ * Hive 3.1.3 - the full set was confirmed with `javap -p` against the real
+ * hive-standalone-metastore-3.1.3.jar rather than assumed, since a handful of these (the
+ * transaction hooks in particular) take extra Connection/SQLGenerator parameters beyond just
+ * the event, which isn't obvious from the event class names alone.
  *
  * This is a post-event listener: by the time any onXxx method runs, the underlying operation
  * has already committed. Throwing from here would still surface as a client-visible RPC error
@@ -80,6 +102,8 @@ public class KafkaAuditListener extends MetaStoreEventListener {
     @Override
     public void onDropDatabase(DropDatabaseEvent event) { publish(event); }
     @Override
+    public void onAlterDatabase(AlterDatabaseEvent event) { publish(event); }
+    @Override
     public void onCreateTable(CreateTableEvent event) { publish(event); }
     @Override
     public void onDropTable(DropTableEvent event) { publish(event); }
@@ -113,6 +137,39 @@ public class KafkaAuditListener extends MetaStoreEventListener {
     public void onAddNotNullConstraint(AddNotNullConstraintEvent event) { publish(event); }
     @Override
     public void onDropConstraint(DropConstraintEvent event) { publish(event); }
+
+    // ==================== schema registry (ISchema/SchemaVersion) ====================
+    @Override
+    public void onCreateISchema(CreateISchemaEvent event) { publish(event); }
+    @Override
+    public void onAlterISchema(AlterISchemaEvent event) { publish(event); }
+    @Override
+    public void onDropISchema(DropISchemaEvent event) { publish(event); }
+    @Override
+    public void onAddSchemaVersion(AddSchemaVersionEvent event) { publish(event); }
+    @Override
+    public void onAlterSchemaVersion(AlterSchemaVersionEvent event) { publish(event); }
+    @Override
+    public void onDropSchemaVersion(DropSchemaVersionEvent event) { publish(event); }
+
+    // ==================== catalogs ====================
+    @Override
+    public void onCreateCatalog(CreateCatalogEvent event) { publish(event); }
+    @Override
+    public void onAlterCatalog(AlterCatalogEvent event) { publish(event); }
+    @Override
+    public void onDropCatalog(DropCatalogEvent event) { publish(event); }
+
+    // ==================== transactions / ACID (extra Connection+SQLGenerator params - the
+    // event itself is still all publish() needs) ====================
+    @Override
+    public void onOpenTxn(OpenTxnEvent event, Connection dbConn, SQLGenerator sqlGenerator) { publish(event); }
+    @Override
+    public void onCommitTxn(CommitTxnEvent event, Connection dbConn, SQLGenerator sqlGenerator) { publish(event); }
+    @Override
+    public void onAbortTxn(AbortTxnEvent event, Connection dbConn, SQLGenerator sqlGenerator) { publish(event); }
+    @Override
+    public void onAllocWriteId(AllocWriteIdEvent event, Connection dbConn, SQLGenerator sqlGenerator) { publish(event); }
 
     // ==================== misc ====================
     @Override
@@ -173,12 +230,16 @@ public class KafkaAuditListener extends MetaStoreEventListener {
     private static String tryIdentityGetters(Object target) {
         for (String name : new String[] {
                 "getTableName", "getDbName", "getDatabaseName", "getFunctionName", "getName",
+                "getCatName", "getSchemaName", "getTxnId",
         }) {
             try {
                 Method m = target.getClass().getMethod(name);
                 Object value = m.invoke(target);
                 if (value instanceof String && !((String) value).isEmpty()) {
                     return (String) value;
+                }
+                if (value instanceof Number) {
+                    return String.valueOf(value);
                 }
             } catch (Exception ignore) {
                 // this getter doesn't apply to this object - try the next one
