@@ -3,6 +3,18 @@
 name: customer-data-platform
 
 services:
+  # A brand-new named volume is root-owned until something writes to it, but the kafka
+  # container runs as uid 1000 (appuser) - mounting kafka-logs straight into kafka without this
+  # first fails every log write with "Permission denied" (including the JVM's own GC log),
+  # which kills the broker before it can even bind a port. One-shot, same pattern as
+  # rustfs-init fixing up the RustFS bucket before anything else touches it.
+  kafka-logs-init:
+    image: busybox
+    container_name: kafka-logs-init
+    volumes:
+      - kafka-logs:/kafka-logs
+    entrypoint: ["chown", "-R", "1000:1000", "/kafka-logs"]
+
   # ==================== Kafka (KRaft, no ZooKeeper) ====================
   kafka:
     image: apache/kafka:4.3.1
@@ -20,6 +32,28 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_NUM_PARTITIONS: 3
+      # Kafka's own built-in per-operation audit mechanism: the pluggable Authorizer that
+      # every broker request (produce/fetch/describe/create-topic/...) goes through, logged by
+      # kafka.authorizer.logger (see docker/kafka/log4j2.yaml, bumped to DEBUG below - INFO
+      # only logs denials). allow.everyone.if.no.acl.found=true is required here: this stack
+      # defines no ACLs at all, and StandardAuthorizer denies-by-default without it, which
+      # would break every client (Flink jobs, the producers, Kafka UI) the moment the
+      # authorizer is enabled. There's no SASL in this stack, so every principal the authorizer
+      # sees is User:ANONYMOUS - see "Kafka publish audit trail" in CLAUDE.md for what that
+      # means for "who".
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "true"
+    volumes:
+      # Overrides the image's own default log4j2 config (kafka.authorizer.logger: INFO -> DEBUG)
+      # - verified this is the file the image's KafkaDockerWrapper actually reads to (re)generate
+      # /opt/kafka/config/log4j2.yaml on every container start; editing the generated file directly
+      # doesn't survive a restart.
+      - ./docker/kafka/log4j2.yaml:/etc/kafka/docker/log4j2.yaml
+      # Shared with kafka-audit-shipper, which tails kafka-authorizer.log from here.
+      - kafka-logs:/opt/kafka/logs
+    depends_on:
+      kafka-logs-init:
+        condition: service_completed_successfully
 
   kafka-init:
     image: apache/kafka:4.3.1
@@ -61,6 +95,26 @@ services:
     container_name: wikimedia-ingest
     volumes:
       - ./pipeline/ingestion:/app
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Tails kafka-authorizer.log (Kafka's own built-in Authorizer audit trail - see the kafka
+  # service's environment above and docker/kafka/log4j2.yaml) and republishes it as JSON to the
+  # kafka_authorizer_audit topic. Broker-wide by construction: covers every client and every
+  # topic, not just wikipedia_edits, since every request passes through the Authorizer.
+  kafka-audit-shipper:
+    build:
+      context: docker/kafka/audit-shipper
+      dockerfile: Dockerfile
+    image: cdp-kafka-audit-shipper:latest
+    container_name: kafka-audit-shipper
+    volumes:
+      - ./pipeline/ingestion:/app
+      - kafka-logs:/kafka-logs:ro
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
@@ -209,7 +263,7 @@ services:
     image: cdp-flink:1.20.5
     container_name: sql-client
     volumes:
-      - ./docker/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./docker/flink/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
       - ./docker/hive-metastore/hive-conf:/opt/hive/conf
       - ./sql:/opt/sql
       - ./pipeline/processing:/opt/pyflink_jobs
@@ -241,6 +295,8 @@ services:
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/wikipedia_stats_to_clickhouse_job.py
         echo "Submitting the PyFlink hive_metastore_audit -> ClickHouse bridge job..."
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/hive_metastore_audit_to_clickhouse_job.py
+        echo "Submitting the PyFlink kafka_authorizer_audit -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/kafka_authorizer_audit_to_clickhouse_job.py
         echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
         tail -f /dev/null
 
@@ -256,7 +312,7 @@ services:
     ports:
       - "8083:8083"
     volumes:
-      - ./docker/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./docker/flink/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
       - ./docker/hive-metastore/hive-conf:/opt/hive/conf
     depends_on:
       - jobmanager
@@ -332,6 +388,7 @@ volumes:
   rustfs-data:
   mysql-data:
   clickhouse-data:
+  kafka-logs:
 
 # Compose's default network name is "<project>_default" - the underscore breaks Hive's
 # metastore client, which does a reverse-DNS canonicalization of hive-metastore's hostname

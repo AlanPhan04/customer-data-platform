@@ -29,3 +29,27 @@ CREATE TABLE IF NOT EXISTS default.hive_metastore_audit
 )
 ENGINE = MergeTree
 ORDER BY event_time;
+
+-- Kafka Authorizer audit trail: every broker request (produce, fetch, describe, create-topic,
+-- consumer group joins, ...), from every client - Kafka's own built-in per-operation audit
+-- mechanism (the pluggable Authorizer), tailed from kafka-authorizer.log by
+-- kafka_authorizer_audit_shipper.py and bridged in by
+-- pipeline/processing/kafka_authorizer_audit_to_clickhouse_job.py. There's no SASL in this
+-- stack, so principal is always User:ANONYMOUS - host is the closest available "who".
+-- Pure append-only log, same reasoning as hive_metastore_audit above.
+CREATE TABLE IF NOT EXISTS default.kafka_authorizer_audit
+(
+    principal             String,
+    decision              String,
+    operation             String,
+    host                  String,
+    resource_type         String,
+    resource_pattern_type String,
+    resource_name         String,
+    request_type          String,
+    resource_ref_count    Int32,
+    rule                  Nullable(String),
+    event_time            DateTime64(3)
+)
+ENGINE = MergeTree
+ORDER BY event_time;
