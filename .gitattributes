@@ -1,0 +1,4 @@
+# Shell scripts get bind-mounted straight into Linux containers (see docker-compose.yml) -
+# CRLF line endings break them there (e.g. "set: -: invalid option" from a \r after `set -e`).
+# Force LF regardless of the checkout platform's core.autocrlf setting.
+*.sh text eol=lf
