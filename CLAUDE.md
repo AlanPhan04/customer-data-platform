@@ -86,8 +86,11 @@ script doesn't require a rebuild. `kafka/` holds everything Kafka-technology-spe
 `log4j2.yaml` bind-mounted straight into the stock `apache/kafka` image (no build of its own),
 plus `audit-shipper/`, which follows the same install-deps-only, bind-mount-the-script pattern
 as `wikimedia-ingest/` for `kafka_authorizer_audit_shipper.py` — see "Kafka Authorizer audit
-trail" below. Each subfolder under `docker/` is one technology, same as `hive-metastore/` nesting
-its own `audit-listener/` rather than that living as a sibling top-level folder.
+trail" below. `flink/` also nests `metrics-reporter/`, a small Maven module compiled in that
+Dockerfile's own build stage — see "Flink job metrics" below. Each subfolder under `docker/` is
+one technology, same as `hive-metastore/` nesting its own `audit-listener/` rather than that
+living as a sibling top-level folder. `prometheus/` is config-only (no build): a scrape config
+for the Flink job-metrics reporter.
 
 **Version pins are load-bearing, not arbitrary** — read the comments in `docker-compose.yml` and
 `docker/flink/Dockerfile` before bumping any of them:
@@ -159,6 +162,43 @@ flows through the same pipeline shape as the other audit trails: mirrored to Rus
 `pipeline/processing/kafka_authorizer_audit_to_clickhouse_job.py`. Only tails from the current
 end of file on startup (no backlog replay), matching this platform's live-feed model rather
 than an exactly-once log-shipping guarantee.
+
+**Flink job metrics**: `docker/flink/metrics-reporter/` (a tiny Maven project, compiled in the
+Flink Dockerfile's build stage) implements `FlinkMetricReporter` + `FlinkMetricReporterFactory`,
+Flink's `MetricReporter`/`Scheduled`/`MetricReporterFactory` SPI, loaded on both `jobmanager` and
+`taskmanager` via `metrics.reporters: prom,kafka` in their `FLINK_PROPERTIES`
+(`docker-compose.yml`). "Job-level" is "query-level" here: every SQL statement submitted
+(streaming pipeline jobs, PyFlink bridge jobs, ad-hoc queries through the SQL Gateway) becomes
+its own distinct Flink job. Both reporters read the same job-scoped metric registrations —
+`prom` is the stock `PrometheusReporterFactory` (scraped by the new `prometheus` service); `kafka`
+is `FlinkMetricReporter`, which publishes one JSON row per job-scoped metric
+(`job_id`/`job_name`/`metric_name`/`metric_value`/`report_time`) to the `flink_job_metrics` Kafka
+topic on every `metrics.reporter.kafka.interval` (30s), bridged into ClickHouse by
+`pipeline/processing/flink_job_metrics_to_clickhouse_job.py` — the persistent counterpart to the
+Prometheus reporter's live view. Job-scope filtering (excluding per-task/per-operator/per-subtask
+metrics) happens in `FlinkMetricReporter.notifyOfAddedMetric()` by inspecting the `MetricGroup`'s
+own scope variables directly (keeping a metric only if it carries `<job_id>`/`<job_name>` and
+none of `<task_name>`/`<task_id>`/`<task_attempt_id>`/`<subtask_index>`/`<operator_id>`/
+`<operator_name>`) rather than relying solely on the generic
+`metrics.reporter.<name>.filter.includes` config — that config matches on a "logical scope"
+string pattern first, then a metric's name, then its type
+(`<logical-scope-pattern>:<name-pattern>:<types>` — scope first, confirmed against
+`DefaultMetricFilter.parse()` in Flink 1.20.5's own source, not assumed from docs), so it's set
+(`jobmanager.job:*:*`) only as the sole available mechanism for the stock Prometheus reporter,
+which has no custom code of ours to lean on. A custom `MetricReporter` was chosen over a service
+that polls the JobManager REST API because Flink's own `Scheduled.report()` callback already
+provides a genuine push on a fixed interval — polling would just be reimplementing that. Flink's
+`ReporterSetup` calls `MetricReporter#open(MetricConfig)` right after
+`MetricReporterFactory#createMetricReporter()` returns, for every reporter regardless of whether
+it's configured via `class=` or `factory.class=` (confirmed the same way, by disassembling
+`ReporterSetup.createReporterSetup()`), so the actual `KafkaProducer` setup lives in `open()`, not
+the factory. `flink-metrics-prometheus` is already bundled in this Docker Hub image as a proper
+Flink plugin at `/opt/flink/plugins/metrics-prometheus/` (checked directly, not assumed), so the
+Dockerfile doesn't fetch or copy it — adding a second copy to `/opt/flink/lib/` (tried once, then
+reverted) makes Flink log "Multiple implementations of the same MetricReporter were found in
+'lib' and/or 'plugins'" and pick one ambiguously. Every `report()` call and `producer.send()` is
+fire-and-forget, same reasoning as `HiveEventListener` — a Kafka outage must never slow down or
+fail a running Flink job.
 
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and

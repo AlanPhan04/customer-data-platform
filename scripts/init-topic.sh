@@ -20,6 +20,7 @@ TOPICS=(
   wikipedia_edit_stats
   hive_metastore_audit
   kafka_authorizer_audit
+  flink_job_metrics
 )
 
 EXISTING=$("$BIN/kafka-topics.sh" --bootstrap-server "$BOOTSTRAP" --list)

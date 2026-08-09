@@ -55,3 +55,22 @@ CREATE TABLE IF NOT EXISTS default.kafka_authorizer_audit
 )
 ENGINE = MergeTree
 ORDER BY event_time;
+
+-- Flink job-level metrics: the persistent counterpart to the Prometheus reporter also enabled
+-- in docker-compose.yml (metrics.reporter.prom.*) - both read the same job-scoped metric
+-- registrations, published by docker/flink/metrics-reporter/ (FlinkMetricReporter) on every
+-- metrics.reporter.kafka.interval. "Job-level" is "query-level" in this platform's terms: every
+-- SQL statement submitted (streaming pipeline jobs, PyFlink bridge jobs, ad-hoc queries through
+-- the SQL Gateway) becomes its own distinct Flink job. One row per metric per report - Counters/
+-- Gauges/Meters emit one row, Histograms expand into _mean/_min/_max/_p50/_p95/_p99 rows. Pure
+-- append-only log, same reasoning as the two audit tables above.
+CREATE TABLE IF NOT EXISTS default.flink_job_metrics
+(
+    job_id       String,
+    job_name     String,
+    metric_name  String,
+    metric_value Float64,
+    report_time  DateTime64(3)
+)
+ENGINE = MergeTree
+ORDER BY (job_name, metric_name, report_time);

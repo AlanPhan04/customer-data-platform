@@ -206,10 +206,24 @@ services:
     container_name: jobmanager
     ports:
       - "8081:8081"
+      - "9249:9249"
     command: jobmanager
     environment:
       # docker-entrypoint.sh rewrites its own flink-conf.yaml in place from this - a bind
-      # mount here would let jobmanager and taskmanager corrupt each other's copy.
+      # mount here would let jobmanager and taskmanager corrupt each other's copy. NOTE: every
+      # line inside the FLINK_PROPERTIES block below becomes a literal flink-conf.yaml line via
+      # docker-entrypoint.sh's own parsing - `#` comments in here do NOT survive it intact (they
+      # get mangled into bogus "configuration property" entries, confirmed in jobmanager's own
+      # logs), so any explanatory comments must go up here, outside the block scalar, not inside.
+      #
+      # The metrics.* lines below are job-level (= query-level, in this platform's terms - every
+      # SQL statement submitted becomes its own Flink job) metrics, out to both Prometheus (live)
+      # and Kafka/ClickHouse (persistent log) - see docker/flink/metrics-reporter/ and "Flink job
+      # metrics" in CLAUDE.md/README.md. `prom`'s filter.includes is a best-effort name/scope
+      # pattern (the only filtering mechanism Flink's generic reporter filter offers); `kafka`'s
+      # own code filters on the metric group's scope variables directly instead, which is
+      # scope-guaranteed rather than name-pattern-based - see
+      # FlinkMetricReporter.notifyOfAddedMetric().
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         rest.address: jobmanager
@@ -225,6 +239,15 @@ services:
         fs.s3a.endpoint: http://rustfs:9000
         fs.s3a.access.key: rustfsadmin
         fs.s3a.secret.key: rustfsadmin
+        metrics.reporters: prom,kafka
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+        metrics.reporter.prom.filter.includes: jobmanager.job:*:*
+        metrics.reporter.kafka.factory.class: com.cdp.flink.metrics.FlinkMetricReporterFactory
+        metrics.reporter.kafka.interval: 30s
+        metrics.reporter.kafka.filter.includes: jobmanager.job:*:*
+        metrics.reporter.kafka.bootstrap.servers: kafka:9092
+        metrics.reporter.kafka.topic: flink_job_metrics
     volumes:
       - ./docker/hive-metastore/hive-conf:/opt/hive/conf
     depends_on:
@@ -237,6 +260,8 @@ services:
     command: taskmanager
     scale: 1
     environment:
+      # Kept identical to jobmanager's FLINK_PROPERTIES above, metrics.* block included - see
+      # the comments there (also re: why no `#` comments appear inside the block below).
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         rest.address: jobmanager
@@ -252,6 +277,15 @@ services:
         fs.s3a.endpoint: http://rustfs:9000
         fs.s3a.access.key: rustfsadmin
         fs.s3a.secret.key: rustfsadmin
+        metrics.reporters: prom,kafka
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+        metrics.reporter.prom.filter.includes: jobmanager.job:*:*
+        metrics.reporter.kafka.factory.class: com.cdp.flink.metrics.FlinkMetricReporterFactory
+        metrics.reporter.kafka.interval: 30s
+        metrics.reporter.kafka.filter.includes: jobmanager.job:*:*
+        metrics.reporter.kafka.bootstrap.servers: kafka:9092
+        metrics.reporter.kafka.topic: flink_job_metrics
     volumes:
       - ./docker/hive-metastore/hive-conf:/opt/hive/conf
     depends_on:
@@ -297,6 +331,8 @@ services:
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/hive_metastore_audit_to_clickhouse_job.py
         echo "Submitting the PyFlink kafka_authorizer_audit -> ClickHouse bridge job..."
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/kafka_authorizer_audit_to_clickhouse_job.py
+        echo "Submitting the PyFlink flink_job_metrics -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/flink_job_metrics_to_clickhouse_job.py
         echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
         tail -f /dev/null
 
@@ -384,11 +420,28 @@ services:
         superset set-database-uri -d "ClickHouse CDP" -u "clickhousedb://default:clickhouse@clickhouse:8123/default" || true
         superset run -h 0.0.0.0 -p 8088
 
+  # ==================== Metrics (Flink job-level metrics, live view) ====================
+  # Scrapes jobmanager:9249 and taskmanager:9249 (the PrometheusReporterFactory enabled in both
+  # services' FLINK_PROPERTIES above) - the live counterpart to the flink_job_metrics ClickHouse
+  # table, which is the persistent counterpart to this.
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - jobmanager
+      - taskmanager
+
 volumes:
   rustfs-data:
   mysql-data:
   clickhouse-data:
   kafka-logs:
+  prometheus-data:
 
 # Compose's default network name is "<project>_default" - the underscore breaks Hive's
 # metastore client, which does a reverse-DNS canonicalization of hive-metastore's hostname

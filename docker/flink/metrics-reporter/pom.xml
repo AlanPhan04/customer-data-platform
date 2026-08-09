@@ -1,0 +1,43 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.cdp.flink.metrics</groupId>
+  <artifactId>flink-kafka-metrics-reporter</artifactId>
+  <version>1.0.0</version>
+  <packaging>jar</packaging>
+
+  <properties>
+    <maven.compiler.source>8</maven.compiler.source>
+    <maven.compiler.target>8</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <!--
+    All three dependencies are `provided`: flink-metrics-core and slf4j-api are already on the
+    classpath at runtime (bundled inside flink-dist-*.jar, already in /opt/flink/lib in the base
+    image - confirmed directly by inspecting that jar rather than assumed), and kafka-clients is
+    dropped into /opt/flink/lib as a separate jar by the Dockerfile, the same way the Hive audit
+    listener's Dockerfile adds it to /opt/hive/auxlib. Marking everything provided keeps this jar
+    to just our two classes - no shading needed.
+  -->
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.flink</groupId>
+      <artifactId>flink-metrics-core</artifactId>
+      <version>1.20.5</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.kafka</groupId>
+      <artifactId>kafka-clients</artifactId>
+      <version>3.7.1</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>1.7.36</version>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
+</project>

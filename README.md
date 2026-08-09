@@ -61,6 +61,10 @@ flowchart LR
 3. A PyFlink job bridges `wikipedia_edit_stats` into **ClickHouse**.
 4. **Superset** queries ClickHouse for dashboards.
 
+Alongside the data pipeline itself, every Flink job's own health metrics (uptime, restarts,
+checkpoint stats) flow out to **Prometheus** (live) and **ClickHouse** (persistent) — see
+[Flink job metrics](#flink-job-metrics).
+
 ## Quick start
 
 ```bash
@@ -106,6 +110,7 @@ everything.
 | 📊 ClickHouse HTTP | http://localhost:8123 | `wikipedia_edit_stats` table · `default` / `clickhouse` |
 | 📈 Superset | http://localhost:8088 | `admin` / `admin` — ClickHouse connection is pre-wired |
 | 📨 Kafka UI | http://localhost:8085 | Browse topics/messages/consumer groups — no login |
+| 📉 Prometheus | http://localhost:9090 | Scrapes `jobmanager`/`taskmanager:9249` — Flink job-level metrics, live |
 | Kafka | `localhost:9094` (host) / `kafka:9092` (containers) | KRaft mode, no ZooKeeper |
 | Hive Metastore | `hive-metastore:9083` | Backs the Flink `hive_catalog` |
 
@@ -277,6 +282,71 @@ editing the generated file in place doesn't survive a restart).
 from the current end of `kafka-authorizer.log` and forwards new lines only, the same live-feed
 model as `wikimedia_producer.py` rather than an exactly-once log-shipping guarantee.
 
+### Flink job metrics
+
+"Query-level" and "job-level" are the same thing in this platform: every SQL statement submitted
+— the streaming pipeline jobs, every PyFlink bridge job, ad-hoc queries through the SQL Gateway —
+becomes its own distinct Flink job. Both outputs below read the exact same job-scoped metric
+registrations (uptime, restarts, checkpoint stats — not per-task/per-operator throughput):
+
+```
+Flink job (JobManager/TaskManager metric registry)
+        │
+        ├──▶ metrics.reporter.prom (stock PrometheusReporterFactory)
+        │           │
+        │           ▼
+        │    Prometheus (:9090)
+        │
+        └──▶ metrics.reporter.kafka (FlinkMetricReporter, docker/flink/metrics-reporter/)
+                    │
+                    ▼
+             Kafka topic: flink_job_metrics
+                    │
+                    └──▶ PyFlink bridge (pipeline/processing/flink_job_metrics_to_clickhouse_job.py)
+                                │
+                                ▼
+                         ClickHouse: flink_job_metrics
+```
+
+| Column | Meaning |
+|---|---|
+| `job_id`, `job_name` | Flink's own job identity |
+| `metric_name` | e.g. `uptime`, `numRestarts`, `lastCheckpointDuration`, `lastCheckpointSize`, `numberOfCompletedCheckpoints` — Histograms expand into `_mean`/`_min`/`_max`/`_p50`/`_p95`/`_p99` rows |
+| `metric_value` | Always numeric — non-numeric Gauges (e.g. `lastCheckpointExternalPath`, a String) are dropped, matching the stock Prometheus reporter's own convention |
+| `report_time` | When `FlinkMetricReporter.report()` ran (every `metrics.reporter.kafka.interval`, 30s) |
+
+```sql
+SELECT job_name, metric_name, metric_value, report_time
+FROM flink_job_metrics
+WHERE metric_name = 'uptime'
+ORDER BY report_time DESC
+LIMIT 20;
+```
+
+**Job-scope filtering happens in code, not just config.** Flink's generic
+`metrics.reporter.<name>.filter.includes` matches on a "logical scope" string pattern first, then
+a metric's name, then its type (`<logical-scope-pattern>:<name-pattern>:<types>` — confirmed
+against Flink 1.20.5's own `DefaultMetricFilter.parse()`) — it's set here (`jobmanager.job:*:*`)
+for the stock Prometheus reporter, which has no custom code of ours to lean on.
+`FlinkMetricReporter` doesn't rely on that string pattern at all: it inspects each
+`MetricGroup`'s own scope variables directly in `notifyOfAddedMetric()`, keeping a metric only if
+it carries `<job_id>`/`<job_name>` and none of the task/operator/subtask variables Flink
+registers further down the hierarchy (`<task_name>`, `<task_id>`, `<task_attempt_id>`,
+`<subtask_index>`, `<operator_id>`, `<operator_name>`) — a scope-guaranteed filter rather than a
+name-pattern approximation.
+
+**It can never slow down or fail a running job.** Same reasoning as the Hive Metastore listener
+above: every `report()` call only reads already-registered metrics, and every `KafkaProducer.send()`
+is fire-and-forget with the callback only logging failures, never propagating them.
+
+**`flink-metrics-prometheus` is already bundled** in the Docker Hub Flink image
+(`flink:1.20.5-scala_2.12-java11`) as a proper Flink plugin at
+`/opt/flink/plugins/metrics-prometheus/` (isolated classloader, auto-discovered by
+`PluginManager`) — confirmed directly rather than assumed, so `docker/flink/Dockerfile` doesn't
+fetch or copy it at all. Adding a second copy to `/opt/flink/lib/` (tried once) makes Flink log
+"Multiple implementations of the same MetricReporter were found in 'lib' and/or 'plugins'" and
+pick one ambiguously — only `kafka-clients` (for `FlinkMetricReporter`'s own use) needs fetching.
+
 ## Project structure
 
 ```
@@ -286,13 +356,13 @@ pipeline/
   processing/                 PyFlink job: Kafka -> ClickHouse bridge
 sql/                          Flink SQL: bronze/gold/stats tables + streaming inserts
 docker/                       One subfolder per technology
-  flink/                      Custom Flink 1.20.5 image (PyFlink + connectors)
-  flink-conf.yaml
+  flink/                      Custom Flink 1.20.5 image (PyFlink + connectors) + flink-conf.yaml + metrics-reporter/ (FlinkMetricReporter)
   hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers + audit-listener/) + hive-conf/
   kafka/                      log4j2.yaml (authorizer logging) + audit-shipper/ (kafka_authorizer_audit_shipper.py image)
-  clickhouse/                 wikipedia_edit_stats + hive_metastore_audit + kafka_authorizer_audit table DDL
+  clickhouse/                 wikipedia_edit_stats + hive_metastore_audit + kafka_authorizer_audit + flink_job_metrics table DDL
   query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
   wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
+  prometheus/                  Scrape config for the Flink job-metrics reporter
 scripts/                      Kafka topic setup, idempotent metastore init
 tests/                        pytest unit tests
 ```
@@ -322,6 +392,13 @@ tests/                        pytest unit tests
 - **ClickHouse via its MySQL wire protocol, not JDBC.** `flink-connector-jdbc` has no ClickHouse
   dialect yet, so the PyFlink sink connects through ClickHouse's built-in MySQL-compatible port
   (9004) instead — see the comment in `pipeline/processing/wikipedia_stats_to_clickhouse_job.py`.
+- **A custom metric reporter, not a REST-polling shipper, for Flink job metrics.** Unlike the two
+  audit trails above (which tail a log or listener callback), Flink job metrics needed a genuine
+  push at a regular interval — Flink's own `Scheduled.report()` callback provides that natively
+  via `metrics.reporter.<name>.interval`, so `FlinkMetricReporter` (see
+  [above](#flink-job-metrics)) is a real `MetricReporter` SPI implementation rather than a service
+  polling the JobManager REST API. It shares one job-scope metric snapshot with the stock
+  Prometheus reporter instead of maintaining a second, separate collection path.
 
 ## Tests
 

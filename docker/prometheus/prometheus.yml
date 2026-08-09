@@ -1,0 +1,13 @@
+# Scrapes the two Flink processes directly over the cdpnet docker network - see
+# metrics.reporter.prom.* in docker-compose.yml's jobmanager/taskmanager FLINK_PROPERTIES.
+# taskmanager is `scale: 1` in this stack, so one static target is enough; a scaled-out
+# taskmanager would need service discovery instead of a fixed hostname here.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: flink
+    static_configs:
+      - targets:
+          - jobmanager:9249
+          - taskmanager:9249
