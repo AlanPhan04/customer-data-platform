@@ -225,7 +225,39 @@ invisible rather than shown as unhealthy. Catching that would need the JobManage
 `/overview` (`jobs-running` vs `slots-available`), which Prometheus can't scrape directly —
 would need a JSON/Infinity-style Grafana datasource plugin, which isn't provisioned here.
 
+**ClickHouse query/session audit trail**: unlike Hive Metastore and Kafka, ClickHouse has no
+pluggable listener SPI at all — there's a long-standing open upstream issue asking for a general
+plugin architecture that's never landed. The closest built-in equivalent is ClickHouse's own
+family of "system log tables" (`system.query_log`, `system.session_log`, `system.part_log`, ...),
+internal `MergeTree` tables the server writes to itself, turned on/off via `config.xml` rather
+than code. `system.query_log` (every query: user, client, SQL text, duration, memory, exceptions)
+is on by default; `system.session_log` (login/logout/auth-failure — ClickHouse's analog of the
+Kafka Authorizer's "who did what, allowed or denied") ships commented out, turned on by
+`docker/clickhouse/config.d/session_log.xml`. Since both are internal to ClickHouse already
+(nothing external to bridge in, unlike Hive/Kafka), the flow runs the opposite direction: two
+Kafka-engine tables + materialized views in `docker/clickhouse/init.sql`
+(`clickhouse_query_audit_mv`, `clickhouse_session_audit_mv`) fire on every buffered flush of the
+source system table (`flush_interval_milliseconds`, ~7.5s) and publish matching rows to Kafka as
+JSONEachRow — ClickHouse's `Kafka` table engine is bidirectional, so `INSERT`s into it produce
+rather than consume. From there it's the same pipeline shape as every other audit trail: mirrored
+to RustFS via `sql/storage.sql`, bridged back into two plain `MergeTree` landing tables (also
+named `clickhouse_query_audit`/`clickhouse_session_audit`, distinct from the Kafka-engine
+producer tables) by `pipeline/processing/clickhouse_query_audit_to_clickhouse_job.py` and
+`clickhouse_session_audit_to_clickhouse_job.py` — source and destination happen to be the same
+ClickHouse instance, but the shape is identical to the Hive/Kafka trails. `databases`/`tables`
+(both `Array(String)` in `system.query_log`) are comma-joined to `STRING` in the bridge job's
+sink table only — Flink's generic JDBC connector writes through ClickHouse's MySQL wire-protocol
+port, which can't carry ClickHouse array types; the Kafka-engine producer side and the RustFS
+mirror still carry the real JSON arrays. `databases` and `tables` are themselves reserved words
+in Flink SQL (same backtick-quoting need as `type`/`user`/`default` elsewhere in this file).
+
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
+- ClickHouse's `docker-entrypoint-initdb.d/*.sql` (i.e. `docker/clickhouse/init.sql`) only runs
+  on the container's first-ever startup against an empty `clickhouse-data` volume ("Database
+  directory appears to contain a database; Skipping initialization" otherwise) — unlike the
+  `sql-client` bootstrap, which re-applies its `CREATE TABLE IF NOT EXISTS` statements every
+  restart. Schema changes to `init.sql` need applying by hand (`clickhouse-client`) against an
+  already-initialized volume, or a full `docker compose down -v` to get a fresh one.
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and
   recreate services you didn't name, including one-shot init containers. `scripts/init-topic.sh`
   used to unconditionally delete-then-recreate every Kafka topic on every run — since Kafka has

@@ -21,6 +21,8 @@ TOPICS=(
   hive_metastore_audit
   kafka_authorizer_audit
   flink_job_metrics
+  clickhouse_query_audit
+  clickhouse_session_audit
 )
 
 EXISTING=$("$BIN/kafka-topics.sh" --bootstrap-server "$BOOTSTRAP" --list)

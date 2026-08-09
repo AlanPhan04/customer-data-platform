@@ -333,6 +333,10 @@ services:
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/kafka_authorizer_audit_to_clickhouse_job.py
         echo "Submitting the PyFlink flink_job_metrics -> ClickHouse bridge job..."
         /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/flink_job_metrics_to_clickhouse_job.py
+        echo "Submitting the PyFlink clickhouse_query_audit -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/clickhouse_query_audit_to_clickhouse_job.py
+        echo "Submitting the PyFlink clickhouse_session_audit -> ClickHouse bridge job..."
+        /opt/flink/bin/flink run -d -py /opt/pyflink_jobs/clickhouse_session_audit_to_clickhouse_job.py
         echo "Bootstrap complete. Container stays up for ad-hoc sql-client.sh use."
         tail -f /dev/null
 
@@ -392,11 +396,19 @@ services:
       CLICKHOUSE_PASSWORD: clickhouse
     volumes:
       - ./docker/clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./docker/clickhouse/config.d/session_log.xml:/etc/clickhouse-server/config.d/session_log.xml
       - clickhouse-data:/var/lib/clickhouse
     ulimits:
       nofile:
         soft: 262144
         hard: 262144
+    depends_on:
+      # The Kafka-engine producer tables in init.sql (clickhouse_query_audit_kafka /
+      # clickhouse_session_audit_kafka) need the broker to at least be up - librdkafka retries
+      # internally, so this only needs "started", not "ready to serve", same as hive-metastore's
+      # dependency on kafka below.
+      kafka:
+        condition: service_started
     restart: unless-stopped
 
   # ==================== Superset (BI layer, replaces Metabase) ====================

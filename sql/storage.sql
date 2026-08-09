@@ -164,6 +164,131 @@ CREATE TABLE IF NOT EXISTS kafka_authorizer_audit_raw (
   'auto-compaction' = 'false'
 );
 
+-- ==================== ClickHouse query/session audit trail (every query, every login/logout) ====================
+-- ClickHouse has no pluggable listener SPI the way Hive Metastore does, so the "listener" here
+-- is ClickHouse's own built-in system.query_log/system.session_log, published to Kafka by the
+-- Kafka-engine tables + materialized views in docker/clickhouse/init.sql (clickhouse_query_audit_mv,
+-- clickhouse_session_audit_mv) on every buffered flush of those system tables. Covers every
+-- client that touches ClickHouse - clickhouse-client, Superset and the query editor over the
+-- MySQL protocol, and the PyFlink bridge jobs themselves. Already flat and correctly typed, same
+-- as the other audit trails above - event_time stays STRING here (ClickHouse's DateTime JSON
+-- serialization, 'yyyy-MM-dd HH:mm:ss') and is parsed to TIMESTAMP(3) only in the PyFlink bridge
+-- job's own source table, same split as the other audit trails.
+
+CREATE TABLE IF NOT EXISTS clickhouse_query_audit (
+    event_time        STRING,
+    query_id          STRING,
+    `type`            STRING,
+    `user`            STRING,
+    client_address    STRING,
+    client_port       INT,
+    client_hostname   STRING,
+    client_name       STRING,
+    current_database  STRING,
+    query             STRING,
+    query_kind        STRING,
+    `databases`       ARRAY<STRING>,
+    `tables`          ARRAY<STRING>,
+    query_duration_ms BIGINT,
+    read_rows         BIGINT,
+    read_bytes        BIGINT,
+    result_rows       BIGINT,
+    memory_usage      BIGINT,
+    exception_code    INT,
+    exception         STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'clickhouse_query_audit',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-clickhouse-query-audit-raw',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE IF NOT EXISTS clickhouse_query_audit_raw (
+    event_time        STRING,
+    query_id          STRING,
+    `type`            STRING,
+    `user`            STRING,
+    client_address    STRING,
+    client_port       INT,
+    client_hostname   STRING,
+    client_name       STRING,
+    current_database  STRING,
+    query             STRING,
+    query_kind        STRING,
+    `databases`       ARRAY<STRING>,
+    `tables`          ARRAY<STRING>,
+    query_duration_ms BIGINT,
+    read_rows         BIGINT,
+    read_bytes        BIGINT,
+    result_rows       BIGINT,
+    memory_usage      BIGINT,
+    exception_code    INT,
+    exception         STRING
+) WITH (
+  'connector' = 'filesystem',
+  'path' = 's3a://raw/clickhouse_query_audit',
+  'format' = 'json',
+  'sink.partition-commit.trigger' = 'process-time',
+  'sink.partition-commit.policy.kind' = 'metastore,success-file',
+  'sink.partition-commit.delay' = '0s',
+  'sink.rolling-policy.rollover-interval' = '5s',
+  'sink.rolling-policy.check-interval' = '2s',
+  'sink.rolling-policy.file-size' = '128kb',
+  'sink.rolling-policy.inactivity-interval' = '5s',
+  'auto-compaction' = 'false'
+);
+
+CREATE TABLE IF NOT EXISTS clickhouse_session_audit (
+    event_time      STRING,
+    session_id      STRING,
+    `type`          STRING,
+    `user`          STRING,
+    auth_type       STRING,
+    client_address  STRING,
+    client_port     INT,
+    interface       STRING,
+    client_hostname STRING,
+    client_name     STRING,
+    failure_reason  STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'clickhouse_session_audit',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-clickhouse-session-audit-raw',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE IF NOT EXISTS clickhouse_session_audit_raw (
+    event_time      STRING,
+    session_id      STRING,
+    `type`          STRING,
+    `user`          STRING,
+    auth_type       STRING,
+    client_address  STRING,
+    client_port     INT,
+    interface       STRING,
+    client_hostname STRING,
+    client_name     STRING,
+    failure_reason  STRING
+) WITH (
+  'connector' = 'filesystem',
+  'path' = 's3a://raw/clickhouse_session_audit',
+  'format' = 'json',
+  'sink.partition-commit.trigger' = 'process-time',
+  'sink.partition-commit.policy.kind' = 'metastore,success-file',
+  'sink.partition-commit.delay' = '0s',
+  'sink.rolling-policy.rollover-interval' = '5s',
+  'sink.rolling-policy.check-interval' = '2s',
+  'sink.rolling-policy.file-size' = '128kb',
+  'sink.rolling-policy.inactivity-interval' = '5s',
+  'auto-compaction' = 'false'
+);
+
 -- 1. wikipedia_edits -> wikipedia_edits_raw
 INSERT INTO wikipedia_edits_raw
 SELECT * FROM wikipedia_edits;
@@ -175,3 +300,11 @@ SELECT * FROM hive_metastore_audit;
 -- 3. kafka_authorizer_audit -> kafka_authorizer_audit_raw
 INSERT INTO kafka_authorizer_audit_raw
 SELECT * FROM kafka_authorizer_audit;
+
+-- 4. clickhouse_query_audit -> clickhouse_query_audit_raw
+INSERT INTO clickhouse_query_audit_raw
+SELECT * FROM clickhouse_query_audit;
+
+-- 5. clickhouse_session_audit -> clickhouse_session_audit_raw
+INSERT INTO clickhouse_session_audit_raw
+SELECT * FROM clickhouse_session_audit;

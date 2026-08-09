@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- session_log ships commented out in the stock image's config.xml - this override turns it
+     on with the same defaults the commented block already documents. Needed for the
+     ClickHouse session audit trail (login/logout/auth-failure events) - see
+     clickhouse_session_audit in docker/clickhouse/init.sql. -->
+<clickhouse>
+    <session_log>
+        <database>system</database>
+        <table>session_log</table>
+        <partition_by>toYYYYMM(event_date)</partition_by>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </session_log>
+</clickhouse>
