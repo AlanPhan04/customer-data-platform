@@ -82,7 +82,12 @@ generic SQL client — it only knows the Flink SQL Gateway (REST, session-based)
 (HTTP interface). `wikimedia-ingest/` only installs Python deps at build time — the actual
 `wikimedia_producer.py` script is bind-mounted in from `pipeline/ingestion/` (same pattern as the
 PyFlink jobs under `pipeline/processing/` being mounted into the Flink image), so editing the
-script doesn't require a rebuild.
+script doesn't require a rebuild. `kafka/` holds everything Kafka-technology-specific: a
+`log4j2.yaml` bind-mounted straight into the stock `apache/kafka` image (no build of its own),
+plus `audit-shipper/`, which follows the same install-deps-only, bind-mount-the-script pattern
+as `wikimedia-ingest/` for `kafka_authorizer_audit_shipper.py` — see "Kafka Authorizer audit
+trail" below. Each subfolder under `docker/` is one technology, same as `hive-metastore/` nesting
+its own `audit-listener/` rather than that living as a sibling top-level folder.
 
 **Version pins are load-bearing, not arbitrary** — read the comments in `docker-compose.yml` and
 `docker/flink/Dockerfile` before bumping any of them:
@@ -128,6 +133,32 @@ metastore listener interfaces exists on `MetaStoreEventListener` in 3.1.3 specif
 transaction hooks `onOpenTxn`/`onCommitTxn`/`onAbortTxn` don't, for example) — the Maven build
 fails loudly with "method does not override" if a method that was assumed present turns out not
 to be, which is how the working set in this file was arrived at.
+
+**Kafka Authorizer audit trail**: Kafka has no native "publish audit events to a topic" option,
+but it does have a built-in per-operation audit mechanism: the pluggable `Authorizer`
+(`org.apache.kafka.metadata.authorizer.StandardAuthorizer` in KRaft mode), which every broker
+request — produce, fetch, describe, create-topic, consumer group joins, everything — passes
+through, from every client in the stack (both producers, every Flink job, Kafka UI), not just
+`wikimedia_producer.py`. It's enabled on the `kafka` service via `KAFKA_AUTHORIZER_CLASS_NAME`
+and `KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "true"` — required because this stack defines no
+ACLs at all, and `StandardAuthorizer` denies by default without a matching one, which would
+otherwise break every existing client the moment the authorizer turns on. There's no SASL in
+this stack, so every principal it sees is `User:ANONYMOUS` — `host` (the client's IP) is the
+closest available "who". Each decision is logged by `kafka.authorizer.logger` to
+`kafka-authorizer.log`; Kafka's own convention only logs `ALLOWED` decisions at DEBUG (`DENIED`
+logs at INFO), so `docker/kafka/log4j2.yaml` (bind-mounted over the image's
+`/etc/kafka/docker/log4j2.yaml` — verified that's the file its `KafkaDockerWrapper` actually
+reads to regenerate `/opt/kafka/config/log4j2.yaml` on every container start, not the final path
+itself) bumps that one logger to DEBUG, otherwise `allow.everyone.if.no.acl.found=true` means
+almost nothing would ever be logged. Since this is a log file, not a topic,
+`pipeline/ingestion/kafka_authorizer_audit_shipper.py` (its own always-on service,
+`kafka-audit-shipper`, sharing a `kafka-logs` volume with the `kafka` service) tails it, parses
+each line, and republishes it as JSON to the `kafka_authorizer_audit` topic — from there it
+flows through the same pipeline shape as the other audit trails: mirrored to RustFS via
+`sql/storage.sql`, bridged into ClickHouse by
+`pipeline/processing/kafka_authorizer_audit_to_clickhouse_job.py`. Only tails from the current
+end of file on startup (no backlog replay), matching this platform's live-feed model rather
+than an exactly-once log-shipping guarantee.
 
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and

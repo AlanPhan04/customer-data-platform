@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS wikipedia_edits_raw (
 );
 
 -- ==================== Hive Metastore audit trail (every event, full payload) ====================
--- Published by the HiveEventListener (docker/hive-metastore/audit-listener) on every event
+-- Published by the KafkaAuditListener (docker/hive-metastore/audit-listener) on every event
 -- Hive Metastore fires - tables, databases, partitions, functions, constraints, config
 -- changes. One homogeneous shape for all of them: event_type (the event's Java class name),
 -- details (the event's full payload - every getter on the event, including nested
@@ -107,6 +107,63 @@ CREATE TABLE IF NOT EXISTS hive_metastore_audit_raw (
   'auto-compaction' = 'false'
 );
 
+-- ==================== Kafka Authorizer audit trail (every broker request) ====================
+-- Kafka's own built-in per-operation audit mechanism - the pluggable Authorizer that every
+-- broker request (produce, fetch, describe, create-topic, consumer group joins, ...) goes
+-- through, from every client (not just wikimedia_producer.py - Flink jobs, Kafka UI,
+-- everything). Kafka has no native "publish audit events to a topic" option though - the
+-- Authorizer only logs decisions via kafka.authorizer.logger (docker/kafka/log4j2.yaml enables
+-- it). kafka_authorizer_audit_shipper.py (pipeline/ingestion/) tails that log and republishes
+-- it here, already flat and correctly typed, same as the other audit trails in this file.
+
+CREATE TABLE IF NOT EXISTS kafka_authorizer_audit (
+    principal STRING,
+    decision STRING,
+    operation STRING,
+    host STRING,
+    resource_type STRING,
+    resource_pattern_type STRING,
+    resource_name STRING,
+    request_type STRING,
+    resource_ref_count INT,
+    rule STRING,
+    event_time STRING
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'kafka_authorizer_audit',
+    'properties.bootstrap.servers' = 'kafka:9092',
+    'properties.group.id' = 'flink-kafka-authorizer-audit-raw',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE IF NOT EXISTS kafka_authorizer_audit_raw (
+    principal STRING,
+    decision STRING,
+    operation STRING,
+    host STRING,
+    resource_type STRING,
+    resource_pattern_type STRING,
+    resource_name STRING,
+    request_type STRING,
+    resource_ref_count INT,
+    rule STRING,
+    event_time STRING
+) WITH (
+  'connector' = 'filesystem',
+  'path' = 's3a://raw/kafka_authorizer_audit',
+  'format' = 'json',
+  'sink.partition-commit.trigger' = 'process-time',
+  'sink.partition-commit.policy.kind' = 'metastore,success-file',
+  'sink.partition-commit.delay' = '0s',
+  'sink.rolling-policy.rollover-interval' = '5s',
+  'sink.rolling-policy.check-interval' = '2s',
+  'sink.rolling-policy.file-size' = '128kb',
+  'sink.rolling-policy.inactivity-interval' = '5s',
+  'auto-compaction' = 'false'
+);
+
 -- 1. wikipedia_edits -> wikipedia_edits_raw
 INSERT INTO wikipedia_edits_raw
 SELECT * FROM wikipedia_edits;
@@ -114,3 +171,7 @@ SELECT * FROM wikipedia_edits;
 -- 2. hive_metastore_audit -> hive_metastore_audit_raw
 INSERT INTO hive_metastore_audit_raw
 SELECT * FROM hive_metastore_audit;
+
+-- 3. kafka_authorizer_audit -> kafka_authorizer_audit_raw
+INSERT INTO kafka_authorizer_audit_raw
+SELECT * FROM kafka_authorizer_audit;

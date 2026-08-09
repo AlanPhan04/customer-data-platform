@@ -14,7 +14,7 @@ ENGINE = ReplacingMergeTree(last_updated)
 ORDER BY (wiki, window_start);
 
 -- Hive Metastore audit trail: every event Hive Metastore fires (tables, databases,
--- partitions, functions, constraints, config changes), published by the HiveEventListener
+-- partitions, functions, constraints, config changes), published by the KafkaAuditListener
 -- (docker/hive-metastore/audit-listener) and bridged in by
 -- pipeline/processing/hive_metastore_audit_to_clickhouse_job.py. One homogeneous shape for
 -- every event type - details is the event's full payload (every getter on the event, nested
@@ -28,6 +28,30 @@ CREATE TABLE IF NOT EXISTS default.hive_metastore_audit
     details    Nullable(String),
     success    UInt8,
     event_time DateTime64(3)
+)
+ENGINE = MergeTree
+ORDER BY event_time;
+
+-- Kafka Authorizer audit trail: every broker request (produce, fetch, describe, create-topic,
+-- consumer group joins, ...), from every client - Kafka's own built-in per-operation audit
+-- mechanism (the pluggable Authorizer), tailed from kafka-authorizer.log by
+-- kafka_authorizer_audit_shipper.py and bridged in by
+-- pipeline/processing/kafka_authorizer_audit_to_clickhouse_job.py. There's no SASL in this
+-- stack, so principal is always User:ANONYMOUS - host is the closest available "who".
+-- Pure append-only log, same reasoning as hive_metastore_audit above.
+CREATE TABLE IF NOT EXISTS default.kafka_authorizer_audit
+(
+    principal             String,
+    decision              String,
+    operation             String,
+    host                  String,
+    resource_type         String,
+    resource_pattern_type String,
+    resource_name         String,
+    request_type          String,
+    resource_ref_count    Int32,
+    rule                  Nullable(String),
+    event_time            DateTime64(3)
 )
 ENGINE = MergeTree
 ORDER BY event_time;

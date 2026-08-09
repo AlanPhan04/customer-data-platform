@@ -216,6 +216,67 @@ The listener class is compiled from `docker/hive-metastore/audit-listener/` in a
 stage and dropped into `/opt/hive/auxlib`, the same mechanism already used for the MySQL and S3
 driver jars in that image.
 
+### Kafka Authorizer audit trail
+
+Kafka has no native "publish audit events to a topic" option, but it does have a built-in
+per-operation audit mechanism: the pluggable **Authorizer**, which every broker request —
+produce, fetch, describe, create-topic, consumer group joins, everything — passes through, from
+every client in the stack (both producers, every Flink job, Kafka UI), not just one script:
+
+```
+Any client's request to the kafka broker
+        │
+        ▼  (StandardAuthorizer, logged by kafka.authorizer.logger)
+kafka-authorizer.log  (shared kafka-logs volume)
+        │
+        ▼  (kafka_authorizer_audit_shipper.py, tails the log)
+Kafka topic: kafka_authorizer_audit
+        │
+        ├──▶ mirrored to RustFS (s3a://raw/kafka_authorizer_audit) via sql/storage.sql
+        │
+        └──▶ PyFlink bridge (pipeline/processing/kafka_authorizer_audit_to_clickhouse_job.py)
+                    │
+                    ▼
+             ClickHouse: kafka_authorizer_audit
+```
+
+| Column | Meaning |
+|---|---|
+| `principal` | Always `User:ANONYMOUS` — this stack has no SASL, so there's no authenticated identity |
+| `host` | The client's IP — the closest available "who" without SASL |
+| `decision` | `ALLOWED` or `DENIED` |
+| `operation` | `WRITE`, `READ`, `DESCRIBE`, `CLUSTER_ACTION`, ... |
+| `resource_type`, `resource_pattern_type`, `resource_name` | e.g. `Topic`, `LITERAL`, `wikipedia_edits` |
+| `request_type` | The Kafka API the request came in as (`Produce`, `Metadata`, `JoinGroup`, ...) |
+| `resource_ref_count`, `rule` | How many resources the check covered, and which authorization rule decided it (`DefaultAllow`, since this stack sets no ACLs) |
+| `event_time` | When the broker made the decision |
+
+```sql
+SELECT principal, decision, operation, host, resource_type, resource_name, request_type, event_time
+FROM kafka_authorizer_audit
+WHERE request_type = 'Produce'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+**Enabling it took two things.** `KAFKA_AUTHORIZER_CLASS_NAME` turns on `StandardAuthorizer`
+(the KRaft-native authorizer), and `KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "true"` is required
+alongside it — this stack defines no ACLs at all, and `StandardAuthorizer` denies by default
+without a matching one, which would otherwise break every existing client (both producers,
+every Flink job, Kafka UI) the instant the authorizer turned on.
+
+**Getting the log line, not just a denial, took a log4j override.** Kafka's own convention only
+logs `ALLOWED` decisions at DEBUG (`DENIED` logs at INFO) — with everything allowed by default,
+INFO alone would leave `kafka-authorizer.log` empty. `docker/kafka/log4j2.yaml` is
+bind-mounted over the image's `/etc/kafka/docker/log4j2.yaml` with `kafka.authorizer.logger`
+bumped to DEBUG (confirmed directly against a real broker that this is the file its
+`KafkaDockerWrapper` regenerates `/opt/kafka/config/log4j2.yaml` from on every container start —
+editing the generated file in place doesn't survive a restart).
+
+**The shipper only tails, never backfills.** `kafka_authorizer_audit_shipper.py` starts reading
+from the current end of `kafka-authorizer.log` and forwards new lines only, the same live-feed
+model as `wikimedia_producer.py` rather than an exactly-once log-shipping guarantee.
+
 ## Project structure
 
 ```
@@ -224,11 +285,12 @@ pipeline/
   ingestion/                  Wikimedia EventStreams -> Kafka bridge (wikimedia_producer.py)
   processing/                 PyFlink job: Kafka -> ClickHouse bridge
 sql/                          Flink SQL: bronze/gold/stats tables + streaming inserts
-docker/
+docker/                       One subfolder per technology
   flink/                      Custom Flink 1.20.5 image (PyFlink + connectors)
   flink-conf.yaml
   hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers + audit-listener/) + hive-conf/
-  clickhouse/                 wikipedia_edit_stats + hive_metastore_audit table DDL
+  kafka/                      log4j2.yaml (authorizer logging) + audit-shipper/ (kafka_authorizer_audit_shipper.py image)
+  clickhouse/                 wikipedia_edit_stats + hive_metastore_audit + kafka_authorizer_audit table DDL
   query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
   wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
 scripts/                      Kafka topic setup, idempotent metastore init
