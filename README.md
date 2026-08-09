@@ -62,7 +62,7 @@ flowchart LR
 4. **Superset** queries ClickHouse for dashboards.
 
 Alongside the data pipeline itself, every Flink job's own health metrics (uptime, restarts,
-checkpoint stats) flow out to **Prometheus** (live) and **ClickHouse** (persistent) — see
+checkpoint stats) flow out to **Prometheus/Grafana** (live) and **ClickHouse** (persistent) — see
 [Flink job metrics](#flink-job-metrics).
 
 ## Quick start
@@ -111,6 +111,7 @@ everything.
 | 📈 Superset | http://localhost:8088 | `admin` / `admin` — ClickHouse connection is pre-wired |
 | 📨 Kafka UI | http://localhost:8085 | Browse topics/messages/consumer groups — no login |
 | 📉 Prometheus | http://localhost:9090 | Scrapes `jobmanager`/`taskmanager:9249` — Flink job-level metrics, live |
+| 📈 Grafana | http://localhost:3001 | `admin` / `admin` — Prometheus datasource + starter dashboard pre-wired |
 | Kafka | `localhost:9094` (host) / `kafka:9092` (containers) | KRaft mode, no ZooKeeper |
 | Hive Metastore | `hive-metastore:9083` | Backs the Flink `hive_catalog` |
 
@@ -295,7 +296,7 @@ Flink job (JobManager/TaskManager metric registry)
         ├──▶ metrics.reporter.prom (stock PrometheusReporterFactory)
         │           │
         │           ▼
-        │    Prometheus (:9090)
+        │    Prometheus (:9090) ──▶ Grafana (:3001, pre-provisioned datasource + dashboard)
         │
         └──▶ metrics.reporter.kafka (FlinkMetricReporter, docker/flink/metrics-reporter/)
                     │
@@ -363,6 +364,7 @@ docker/                       One subfolder per technology
   query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
   wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
   prometheus/                  Scrape config for the Flink job-metrics reporter
+  grafana/                     Auto-provisioned Prometheus datasource + starter dashboard
 scripts/                      Kafka topic setup, idempotent metastore init
 tests/                        pytest unit tests
 ```

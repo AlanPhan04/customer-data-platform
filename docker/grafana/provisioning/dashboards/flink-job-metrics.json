@@ -1,0 +1,409 @@
+{
+  "title": "Flink job metrics",
+  "uid": "flink-job-metrics",
+  "timezone": "browser",
+  "editable": true,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "job_name",
+        "label": "Job",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "Prometheus" },
+        "query": { "query": "label_values(flink_jobmanager_job_uptime, job_name)", "refId": "StandardVariableQuery" },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": ["$__all"] },
+        "allValue": ".*"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 20,
+      "title": "Cluster health score",
+      "description": "0-100. Drops when jobs are restarting, failing checkpoints, or spending time in a non-running state. 100 = every job clean.",
+      "type": "gauge",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 100,
+          "unit": "none",
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "yellow", "value": 80 }, { "color": "green", "value": 95 }] }
+        }
+      },
+      "options": { "showThresholdLabels": false, "showThresholdMarkers": true, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "100 * (1 - clamp_max( (sum((increase(flink_jobmanager_job_numRestarts[15m]) > bool 0)) + sum((flink_jobmanager_job_numberOfFailedCheckpoints / clamp_min(flink_jobmanager_job_totalNumberOfCheckpoints, 1) > bool 0.05)) + sum(((flink_jobmanager_job_downtime + flink_jobmanager_job_restartingTime + flink_jobmanager_job_failingTime) / clamp_min(flink_jobmanager_job_uptime, 1) > bool 0.02))) / (3 * count(flink_jobmanager_job_uptime)), 1) )",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Jobs: healthy vs. unhealthy",
+      "description": "A job counts as unhealthy if it restarted in the last 15m, has a checkpoint-failure ratio above 5%, or has spent more than 2% of its uptime in a non-running state.",
+      "type": "piechart",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Healthy" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }] },
+          { "matcher": { "id": "byName", "options": "Unhealthy" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }] }
+        ]
+      },
+      "options": {
+        "pieType": "donut",
+        "displayLabels": ["value", "percent"],
+        "legend": { "displayMode": "list", "placement": "right", "values": ["value"] },
+        "reduceOptions": { "calcs": ["lastNotNull"] }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "count(flink_jobmanager_job_uptime) - sum((increase(flink_jobmanager_job_numRestarts[15m]) > bool 0) or (flink_jobmanager_job_numberOfFailedCheckpoints / clamp_min(flink_jobmanager_job_totalNumberOfCheckpoints, 1) > bool 0.05) or ((flink_jobmanager_job_downtime + flink_jobmanager_job_restartingTime + flink_jobmanager_job_failingTime) / clamp_min(flink_jobmanager_job_uptime, 1) > bool 0.02))",
+          "instant": true,
+          "legendFormat": "Healthy"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "sum((increase(flink_jobmanager_job_numRestarts[15m]) > bool 0) or (flink_jobmanager_job_numberOfFailedCheckpoints / clamp_min(flink_jobmanager_job_totalNumberOfCheckpoints, 1) > bool 0.05) or ((flink_jobmanager_job_downtime + flink_jobmanager_job_restartingTime + flink_jobmanager_job_failingTime) / clamp_min(flink_jobmanager_job_uptime, 1) > bool 0.02))",
+          "instant": true,
+          "legendFormat": "Unhealthy"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Flink cluster up",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "description": "min(up) across jobmanager+taskmanager - catches a total outage that per-job metrics can't see (no job metrics exist if nothing can be scraped at all).",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] },
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN" }, "1": { "text": "UP" } } }
+          ]
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "min(up{job=\"flink\"})",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Restarts in last 15m, by job",
+      "description": "Longer/red bar = that job is restarting right now. A bar at zero (green) is the healthy baseline for every job.",
+      "type": "bargauge",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 0.0001 }] }
+        }
+      },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "increase(flink_jobmanager_job_numRestarts[15m])",
+          "instant": true,
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "Checkpoint failure ratio, by job",
+      "description": "Share of checkpoints that failed since the job started. Green under 2%, yellow 2-10%, red above 10%.",
+      "type": "bargauge",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.02 }, { "color": "red", "value": 0.1 }] }
+        }
+      },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numberOfFailedCheckpoints / clamp_min(flink_jobmanager_job_totalNumberOfCheckpoints, 1)",
+          "instant": true,
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Time spent broken, by job",
+      "description": "Share of a job's uptime spent downtime/restarting/failing instead of actually running. Green under 1%, yellow 1-5%, red above 5%.",
+      "type": "bargauge",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.01 }, { "color": "red", "value": 0.05 }] }
+        }
+      },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "(flink_jobmanager_job_downtime + flink_jobmanager_job_restartingTime + flink_jobmanager_job_failingTime) / clamp_min(flink_jobmanager_job_uptime, 1)",
+          "instant": true,
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "title": "Job uptime",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_uptime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Num restarts",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numRestarts{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "Restart rate (15m window) - a nonzero blip pinpoints the offending job",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 0.0001 }] } }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "increase(flink_jobmanager_job_numRestarts{job_name=~\"$job_name\"}[15m])",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Checkpoint failure ratio",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.02 }, { "color": "red", "value": 0.1 }] } }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numberOfFailedCheckpoints{job_name=~\"$job_name\"} / clamp_min(flink_jobmanager_job_totalNumberOfCheckpoints{job_name=~\"$job_name\"}, 1)",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Last checkpoint duration (ms)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_lastCheckpointDuration{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Last checkpoint size (bytes)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_lastCheckpointSize{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Completed vs. failed checkpoints",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 40 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numberOfCompletedCheckpoints{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} completed"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numberOfFailedCheckpoints{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} failed"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Running time (ms)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_runningTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Restarts: numRestarts vs. fullRestarts",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numRestarts{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} numRestarts"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_fullRestarts{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} fullRestarts"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Time spent in non-running states (ms)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_downtime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} downtime"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_failingTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} failing"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_restartingTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} restarting"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_initializingTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} initializing"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_deployingTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} deploying"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_cancellingTime{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} cancelling"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Checkpoints: total vs. in-progress",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 56 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_totalNumberOfCheckpoints{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} total"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_numberOfInProgressCheckpoints{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} in-progress"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Checkpoint data volume (bytes): full size / persisted / processed",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 64 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_lastCheckpointFullSize{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} full size"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_lastCheckpointPersistedData{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} persisted"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "flink_jobmanager_job_lastCheckpointProcessedData{job_name=~\"$job_name\"}",
+          "legendFormat": "{{job_name}} processed"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 39
+}

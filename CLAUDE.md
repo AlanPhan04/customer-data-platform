@@ -200,6 +200,31 @@ reverted) makes Flink log "Multiple implementations of the same MetricReporter w
 fire-and-forget, same reasoning as `HiveEventListener` — a Kafka outage must never slow down or
 fail a running Flink job.
 
+**Grafana "Flink job metrics" dashboard, generic health view**: auto-provisioned
+(`docker/grafana/provisioning/`) alongside the Prometheus datasource, with two layers.
+`docker/grafana/provisioning/dashboards/flink-job-metrics.json`'s bottom half is one line-chart
+panel per raw metric (uptime, restarts, checkpoint stats, ...), one line per `job_name` — never
+hardcoded, so it tracks whatever pipelines happen to exist. On top of that, a cluster-wide summary
+(a gauge for an overall 0-100 health score, a pie chart of healthy vs. unhealthy job counts, and a
+`min(up{job="flink"})` stat panel) and three bar-gauge panels ranking every job side by side on
+restart rate, checkpoint-failure ratio, and time-in-non-running-state fraction — the generic
+"which query has a problem" and "is the cluster OK" views, deliberately using gauges/pie/bar-gauge
+instead of more line charts or a table of raw numbers so the summary reads at a glance rather than
+needing to be parsed. "Unhealthy" is defined as *any* of:
+`increase(numRestarts[15m]) > 0`, `numberOfFailedCheckpoints / totalNumberOfCheckpoints > 5%`, or
+`(downtime + restartingTime + failingTime) / uptime > 2%` — ratios/rates over the raw cumulative
+counters, since a cumulative "numRestarts = 3" can't tell you whether that happened just now or
+three days ago. Every `sum()`/`count()` rolling these up uses `> bool` comparisons specifically
+so an all-healthy cluster returns `0`, not an empty result — a bare `>` filters out non-matching
+series, which would make the health-score gauge and pie chart render blank instead of green. A
+`$job_name` template variable (multi-select, `label_values(...)`, defaults to all) filters the
+detail panels below the summary for drill-down. **Known blind spot, deliberately not solved
+here**: none of this can see a job stuck in `CREATED` from the task-slot-exhaustion gotcha above
+— `flink_jobmanager_job_*` metrics only exist once a job reaches RUNNING, so a stuck query is
+invisible rather than shown as unhealthy. Catching that would need the JobManager REST API's
+`/overview` (`jobs-running` vs `slots-available`), which Prometheus can't scrape directly —
+would need a JSON/Infinity-style Grafana datasource plugin, which isn't provisioned here.
+
 **Known operational gotchas** (all fixed once, worth knowing so they don't recur):
 - `docker compose up --force-recreate <service>` can cascade through the dependency graph and
   recreate services you didn't name, including one-shot init containers. `scripts/init-topic.sh`

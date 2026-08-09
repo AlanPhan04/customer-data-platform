@@ -436,12 +436,32 @@ services:
       - jobmanager
       - taskmanager
 
+  # Prometheus datasource and a starter "Flink job metrics" dashboard are both auto-provisioned
+  # (docker/grafana/provisioning/) - zero manual setup, same "it just works" philosophy as
+  # Superset's ClickHouse connection being pre-wired by the superset service's command above.
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      # Host-side 3001, not 3000 - 3000 is a common dev-server port and collides often; the
+      # container's own internal port stays the Grafana default.
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+
 volumes:
   rustfs-data:
   mysql-data:
   clickhouse-data:
   kafka-logs:
   prometheus-data:
+  grafana-data:
 
 # Compose's default network name is "<project>_default" - the underscore breaks Hive's
 # metastore client, which does a reverse-DNS canonicalization of hive-metastore's hostname
