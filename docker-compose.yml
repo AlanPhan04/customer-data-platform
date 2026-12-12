@@ -364,8 +364,63 @@ services:
           -Dsql-gateway.endpoint.rest.address=0.0.0.0 \
           -Dsql-gateway.endpoint.rest.port=8083
 
-  # Small purpose-built web SQL editor (Hue-style, but not Hue) that talks to both
-  # the Flink SQL Gateway above and ClickHouse directly - see docker/query-editor/app.py.
+  # ==================== Spark SQL (4.1.4 + Iceberg 1.12.0, Thrift Server) ====================
+  # Third backend of the query editor. Reads Hive tables and the `lake` Iceberg catalog from the same
+  # Hive Metastore. Pins live in docker/spark-thrift/versions.env - read its comments before bumping.
+  # Port 4040 is the Spark UI / monitoring REST API, which Nala polls for runtime analysis.
+  spark-thrift:
+    build:
+      context: docker/spark-thrift
+      dockerfile: Dockerfile
+      args:
+        SPARK_VERSION: ${SPARK_VERSION:-4.1.4}
+        ICEBERG_VERSION: ${ICEBERG_VERSION:-1.12.0}
+        HADOOP_VERSION: ${HADOOP_VERSION:-3.4.2}
+        AWS_SDK_VERSION: ${AWS_SDK_VERSION:-2.29.52}
+    image: cdp-spark-thrift:4.1.4
+    container_name: spark-thrift
+    ports:
+      - "10000:10000"
+      - "4040:4040"
+    environment:
+      AWS_ACCESS_KEY_ID: rustfsadmin
+      AWS_SECRET_ACCESS_KEY: rustfsadmin
+      AWS_REGION: us-east-1
+      SPARK_MASTER: local[4]
+    depends_on:
+      - hive-metastore
+
+  # ==================== Nala (SparkSQL optimizer) ====================
+  # Opt-in (`docker compose --profile nala up -d --build`) because it builds from a checkout of
+  # github.com/AlanPhan04/nala (private) next to this repo - point NALA_SRC elsewhere if it lives
+  # somewhere else. Without it the editor's Optimize toggle fails open (queries run unchanged).
+  # With no NALA_GCHAT_WEBHOOK_URL, notifications go to the console notifier
+  # (GET http://localhost:8000/debug/notifications) - nothing leaves the laptop.
+  nala:
+    profiles: ["nala"]
+    build:
+      context: ${NALA_SRC:-../nala}
+      dockerfile: Dockerfile
+    image: nala:latest
+    container_name: nala
+    ports:
+      - "8000:8000"
+    environment:
+      NALA_THRIFT_HOST: spark-thrift
+      NALA_THRIFT_PORT: "10000"
+      NALA_THRIFT_USER: nala
+      NALA_SPARK_UI_URL: http://spark-thrift:4040
+      NALA_REPORT_BASE_URL: http://localhost:8000
+      NALA_GCHAT_WEBHOOK_URL: ${NALA_GCHAT_WEBHOOK_URL:-}
+      NALA_DB_PATH: /data/nala.db
+    volumes:
+      - nala-data:/data
+    depends_on:
+      - spark-thrift
+
+  # Small purpose-built web SQL editor (Hue-style, but not Hue) that talks to the Flink SQL
+  # Gateway above, ClickHouse and Spark SQL directly - see docker/query-editor/app.py.
+  # Spark queries can go through Nala first (the "Optimize" toggle, off by default).
   query-editor:
     build:
       context: docker/query-editor
@@ -379,9 +434,18 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: clickhouse
+      SPARK_THRIFT_HOST: spark-thrift
+      SPARK_THRIFT_PORT: "10000"
+      NALA_URL: http://nala:8000
+      NALA_PUBLIC_URL: http://localhost:8000
+      # Basic auth: the login name becomes the "submitted by" in Nala's Google Chat messages.
+      EDITOR_USERS_FILE: /run/secrets/editor_users
+    secrets:
+      - editor_users
     depends_on:
       - sql-gateway
       - clickhouse
+      - spark-thrift
 
   # ==================== ClickHouse (serving layer for gold data) ====================
   clickhouse:
@@ -467,7 +531,14 @@ services:
     depends_on:
       - prometheus
 
+# Editor logins (user:werkzeug-hash per line). The example file has one demo account for local
+# use only - point EDITOR_USERS_FILE at a real file (kept out of git) anywhere else.
+secrets:
+  editor_users:
+    file: ${EDITOR_USERS_FILE:-./docker/query-editor/users.example}
+
 volumes:
+  nala-data:
   rustfs-data:
   mysql-data:
   clickhouse-data:

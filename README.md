@@ -103,7 +103,9 @@ everything.
 
 | Service | URL | Notes |
 |---|---|---|
-| 🧭 Query Editor | http://localhost:8090 | Browser SQL editor for **both** Flink SQL and ClickHouse — see [below](#query-editor) |
+| 🧭 Query Editor | http://localhost:8090 | Browser SQL editor for Flink SQL, ClickHouse and Spark SQL · `demo` / `demo` (local only) — see [below](#query-editor) |
+| ⚡ Spark Thrift Server | `localhost:10000` (JDBC/HiveServer2), http://localhost:4040 (Spark UI) | Spark 4.1.4 + Iceberg 1.12.0 (format v3) on the same Hive Metastore; `lake` = Iceberg catalog |
+| 🦁 Nala (opt-in) | http://localhost:8000/docs | SparkSQL optimizer behind the editor's **Optimize** toggle — `--profile nala`, see [below](#optimize-toggle-nala) |
 | 🔗 Flink Web UI | http://localhost:8081 | Job status for the running SQL pipelines |
 | 🔍 Flink SQL Gateway | http://localhost:8083 | REST endpoint the query editor (and anything else) submits Flink SQL through |
 | 🪣 RustFS console | http://localhost:9001 | Raw data lake (S3-compatible) · `rustfsadmin` / `rustfsadmin` |
@@ -117,7 +119,7 @@ everything.
 
 ### Query Editor
 
-A purpose-built web SQL editor at **http://localhost:8090** for both backends
+A purpose-built web SQL editor at **http://localhost:8090** for three backends (Flink SQL, ClickHouse, Spark SQL)
 (`docker/query-editor/`), styled after the BigQuery console — light theme, Google blue accents,
 an "Explorer" tree on the left, a tabbed editor, and a results panel with a job status line
 ("Query complete (0.4 sec elapsed) · 3 rows") plus an "Execution details" tab:
@@ -133,9 +135,9 @@ an "Explorer" tree on the left, a tabbed editor, and a results panel with a job 
 - **Query history** (kept in the browser, click any past query to reload it)
 - **Syntax highlighting**, per-query execution stats, and CSV export of results
 
-It's deliberately not a generic client — it only knows these two backends, reusing the same
-integration paths already proven elsewhere in the stack (the SQL Gateway REST API, and
-ClickHouse's HTTP interface). An earlier version of this stack also ran CloudBeaver (DBeaver's
+It's deliberately not a generic client — it only knows these three backends, reusing the same
+integration paths already proven elsewhere in the stack (the SQL Gateway REST API, ClickHouse's
+HTTP interface, and the HiveServer2 protocol of Spark's Thrift Server through PyHive). An earlier version of this stack also ran CloudBeaver (DBeaver's
 web edition) alongside it for ClickHouse specifically, since CloudBeaver Community Edition has no
 way to register a brand-new custom JDBC driver without rebuilding it from source — verified by
 checking its GraphQL API directly (no driver-creation mutation exists, and the built-in
@@ -156,6 +158,37 @@ A couple of things worth knowing about the Flink side of the custom editor:
   no slots free) and cancel ones you don't need.
 - **Names like `default` need backticks** (e.g. `` `hive_catalog`.`default`.`wikipedia_edits` ``)
   — it's a reserved keyword in Flink SQL. The schema browser handles this for you automatically.
+
+### Optimize toggle (Nala)
+
+With the **Spark SQL** backend selected, the toolbar shows an **Optimize** checkbox (off by
+default, remembered per browser). When it is on, each query goes through
+[Nala](https://github.com/AlanPhan04/nala) before it reaches Spark:
+
+1. Nala analyses the query (≤ 2 s) and returns findings plus, when it can prove the change is
+   safe, a rewritten query. Only a rewrite marked `auto_apply` is executed; otherwise the original
+   runs. If Nala is down, slow or rejects the statement, the original runs unchanged (fail-open).
+2. The statement is sent with a `/* nala:qid=<id> */` tag, so Nala can find that exact run in
+   the Spark UI afterwards and look at skew, spill, shuffle sizes, full scans and repeated scans.
+3. The **Optimizer** result tab shows what ran (original or optimized), the findings, the
+   original/optimized SQL side by side and a link to Nala's report. Problems found after the run
+   are posted to Google Chat (who ran it, the top issues and the report link, never the SQL).
+
+The editor uses HTTP Basic auth (`docker/query-editor/users.example` holds a local-only
+`demo` / `demo` account; set `EDITOR_USERS_FILE` to a real `user:<werkzeug hash>` file anywhere
+else) so Chat messages can say who ran the query.
+
+```bash
+git clone git@github.com:AlanPhan04/nala.git ../nala      # private; or set NALA_SRC
+docker compose --profile nala up -d --build
+# optional: NALA_GCHAT_WEBHOOK_URL=https://chat.googleapis.com/... (without it: console notifier,
+# messages at http://localhost:8000/debug/notifications)
+python scripts/e2e_query_editor.py   # editor -> Nala -> Spark -> report -> notification check
+```
+
+Spark pins (`docker/spark-thrift/versions.env`) are load-bearing like the others: Iceberg 1.12.0
+ships runtimes for Spark 3.5/4.0/4.1 only, and `hadoop-aws` must match the Hadoop jars inside the
+Spark distribution (3.4.2 for Spark 4.1.4).
 
 ### Why a SQL Gateway instead of a notebook UI
 
@@ -361,11 +394,12 @@ docker/                       One subfolder per technology
   hive-metastore/             Custom Hive Metastore image (MySQL + S3 drivers + audit-listener/) + hive-conf/
   kafka/                      log4j2.yaml (authorizer logging) + audit-shipper/ (kafka_authorizer_audit_shipper.py image)
   clickhouse/                 wikipedia_edit_stats + hive_metastore_audit + kafka_authorizer_audit + flink_job_metrics table DDL
-  query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse)
+  query-editor/                Web SQL editor (Flink SQL Gateway + ClickHouse + Spark SQL, Optimize toggle via Nala)
+  spark-thrift/                Spark 4.1.4 Thrift Server image (+ Iceberg 1.12.0, hadoop-aws), versions.env, conf/
   wikimedia-ingest/            Ingest service image (script itself is bind-mounted, see pipeline/ingestion/)
   prometheus/                  Scrape config for the Flink job-metrics reporter
   grafana/                     Auto-provisioned Prometheus datasource + starter dashboard
-scripts/                      Kafka topic setup, idempotent metastore init
+scripts/                      Kafka topic setup, idempotent metastore init, e2e_query_editor.py
 tests/                        pytest unit tests
 ```
 

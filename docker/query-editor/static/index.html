@@ -300,13 +300,35 @@
   #execDetails table th { width: 200px; background: transparent; color: var(--text-tertiary); font-weight: 400; position: static; }
   #error { color: var(--red); padding: 14px; font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; border: 1px solid var(--border); background: #fce8e6; border-radius: 6px; }
   #placeholder { color: var(--text-tertiary); padding: 24px; }
+
+  /* ---- Optimizer (Spark backend) ---- */
+  .opt-toggle { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }
+  .opt-toggle.show { display: inline-flex; }
+  .opt-toggle input { margin: 0; }
+  .opt-badge { font-size: 10px; padding: 1px 6px; border-radius: 3px; margin-left: 8px; font-weight: 500; }
+  .opt-badge.on { background: #e6f4ea; color: #137333; }
+  .opt-badge.off { background: var(--border-light); color: var(--text-secondary); }
+  .user-chip { margin-left: auto; font-size: 12px; color: var(--text-secondary); }
+  #optimizerPanel { padding: 14px; overflow: auto; }
+  #optimizerPanel h3 { font-size: 12px; font-weight: 600; margin: 14px 0 6px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; }
+  #optimizerPanel h3:first-child { margin-top: 0; }
+  #optimizerPanel .opt-note { padding: 8px 10px; border-radius: 6px; background: #fef7e0; color: #7a5b00; font-size: 12.5px; margin-bottom: 10px; }
+  #optimizerPanel table th { position: static; }
+  .sev { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 3px; }
+  .sev-BLOCKER, .sev-CRITICAL { background: #fce8e6; color: #c5221f; }
+  .sev-MAJOR { background: #fef7e0; color: #b06000; }
+  .sev-MINOR, .sev-INFO { background: var(--border-light); color: var(--text-secondary); }
+  .sql-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .sql-pair pre { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sidebar); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow: auto; max-height: 360px; }
+  .sql-pair .lbl { font-size: 11px; color: var(--text-tertiary); margin-bottom: 4px; }
 </style>
 </head>
 <body>
 <header>
   <div class="logo-mark"></div>
   <h1>Query Editor</h1>
-  <span class="sub">Flink SQL Gateway + ClickHouse</span>
+  <span class="sub">Flink SQL Gateway + ClickHouse + Spark SQL</span>
+  <span class="user-chip" id="userChip"></span>
 </header>
 <div class="body">
   <div id="sidebar">
@@ -332,8 +354,12 @@
       <select id="backend">
         <option value="flink">Flink SQL</option>
         <option value="clickhouse">ClickHouse</option>
+        <option value="spark">Spark SQL</option>
       </select>
       <button class="run" id="run"><span>&#9654;</span> Run</button>
+      <label class="opt-toggle" id="optToggleWrap" title="Send the query through Nala first; a safe rewrite is applied automatically. Problems found after the run are posted to Google Chat.">
+        <input type="checkbox" id="optimizeToggle"> Optimize
+      </label>
       <span style="color:var(--text-tertiary); font-size:11px;" title="Select part of the query to run only that part - otherwise every statement (separated by ;) runs in order">Ctrl+Enter · select text to run only that</span>
       <button class="ghost" id="resetFlink" title="Start a fresh Flink session (clears any CREATE TABLEs)">Reset session</button>
       <div class="spacer"></div>
@@ -352,9 +378,11 @@
       <div id="resultTabs">
         <div class="result-tab active" data-tab="results">Results</div>
         <div class="result-tab" data-tab="details">Execution details</div>
+        <div class="result-tab" data-tab="optimizer" id="optimizerTab" style="display:none;">Optimizer</div>
       </div>
       <div id="results"><div id="placeholder">Results will show up here. Click a table in Explorer to insert a starter query.</div></div>
       <div id="execDetails" style="display:none;"><div id="placeholder">Run a query to see execution details.</div></div>
+      <div id="optimizerPanel" style="display:none;"></div>
     </div>
   </div>
 </div>
@@ -371,7 +399,10 @@ const KEYWORD_RE = new RegExp('\\\\b(' + KEYWORDS.join('|') + ')\\\\b', 'gi');
 let tabs = [];
 let activeTabId = null;
 let tabCounter = 0;
-let schemaCache = { flink: null, clickhouse: null };
+let schemaCache = { flink: null, clickhouse: null, spark: null };
+const BACKEND_LABELS = { flink: 'Flink SQL Gateway', clickhouse: 'ClickHouse', spark: 'Spark SQL (Thrift Server)' };
+const HISTORY_LABELS = { flink: 'Flink', clickhouse: 'CH', spark: 'Spark' };
+const OPTIMIZE_KEY = 'cdp-nala-optimize';
 let activeResultTab = 'results';
 
 function newTab(backend) {
@@ -453,6 +484,7 @@ function renderActiveTab() {
   const t = activeTab();
   if (!t) return;
   backendSel.value = t.backend;
+  syncOptimizeToggle();
   sqlBox.value = t.sql;
   highlightSql();
   renderRunList(t);
@@ -462,6 +494,7 @@ function renderActiveTab() {
     resultsDiv.innerHTML = '<div id="placeholder">Results will show up here. Click a table in Explorer to insert a starter query.</div>';
     statusBarEl.classList.remove('show');
     renderExecDetails(null, null);
+    renderOptimizer(null);
   }
   loadSchemaForBackend(t.backend);
 }
@@ -492,6 +525,7 @@ function showRun(t, idx) {
     resultsDiv.innerHTML = '<div id="placeholder">Running...</div>';
     statusBarEl.classList.remove('show');
     renderExecDetails(null, null);
+    renderOptimizer(null);
     return;
   }
   if (run.error) {
@@ -504,6 +538,7 @@ function showRun(t, idx) {
     setStatus(true, run.job);
   }
   renderExecDetails(run.job, run.error);
+  renderOptimizer(run.job ? run.job.optimization : null);
 }
 
 const backendSel = document.getElementById('backend');
@@ -522,6 +557,21 @@ const runListEl = document.getElementById('runList');
 const schemaTreeEl = document.getElementById('schemaTree');
 const schemaBackendLabel = document.getElementById('schemaBackendLabel');
 const historyListEl = document.getElementById('historyList');
+const optimizeToggle = document.getElementById('optimizeToggle');
+const optToggleWrap = document.getElementById('optToggleWrap');
+const optimizerTabEl = document.getElementById('optimizerTab');
+const optimizerPanel = document.getElementById('optimizerPanel');
+
+// Optimize defaults to OFF; the choice is remembered per browser.
+function loadOptimizePref() { try { return localStorage.getItem(OPTIMIZE_KEY) === 'on'; } catch (e) { return false; } }
+optimizeToggle.checked = loadOptimizePref();
+optimizeToggle.addEventListener('change', () => {
+  try { localStorage.setItem(OPTIMIZE_KEY, optimizeToggle.checked ? 'on' : 'off'); } catch (e) {}
+});
+function syncOptimizeToggle() {
+  optToggleWrap.classList.toggle('show', backendSel.value === 'spark');
+  document.getElementById('resetFlink').style.display = backendSel.value === 'flink' ? '' : 'none';  // Flink-only
+}
 
 function setStatus(ok, job) {
   if (!job) { statusBarEl.classList.remove('show'); return; }
@@ -530,7 +580,8 @@ function setStatus(ok, job) {
   statusIconEl.textContent = ok ? '✓' : '✗';
   statusIconEl.className = 'status-icon ' + (ok ? 'ok' : 'err');
   if (ok) {
-    statusTextEl.textContent = `Query complete (${(job.elapsedMs / 1000).toFixed(2)} sec elapsed) · ${job.rowCount} row${job.rowCount === 1 ? '' : 's'}`;
+    statusTextEl.textContent = `Query complete (${(job.elapsedMs / 1000).toFixed(2)} sec elapsed) · ${job.rowCount} row${job.rowCount === 1 ? '' : 's'}` +
+      (job.optimization ? (job.optimization.executed === 'optimized' ? ' · ran optimized SQL' : ' · ran original SQL') : '');
   } else {
     statusTextEl.textContent = `Query failed (${(job.elapsedMs / 1000).toFixed(2)} sec elapsed)`;
   }
@@ -542,50 +593,90 @@ function renderExecDetails(job, error) {
     return;
   }
   const rows = [
-    ['Backend', job.backend === 'flink' ? 'Flink SQL Gateway' : 'ClickHouse'],
+    ['Backend', BACKEND_LABELS[job.backend] || job.backend],
     ['Status', error ? 'Failed' : 'Succeeded'],
     ['Elapsed time', (job.elapsedMs / 1000).toFixed(2) + ' sec'],
     ['Rows returned', String(job.rowCount)],
     ['Columns returned', String(job.colCount)],
     ['Ran at', new Date(job.ts).toLocaleString()],
   ];
+  if (job.optimization) {
+    rows.push(['Optimizer status', job.optimization.status || 'not analysed']);
+    rows.push(['SQL executed', job.optimization.executed]);
+    rows.push(['Optimizer query id', job.optimization.query_id]);
+  }
   execDetailsDiv.innerHTML = '<table>' + rows.map(([k, v]) =>
     `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`
   ).join('') + '</table>';
 }
 
-function showResultsTab() {
-  activeResultTab = 'results';
-  document.querySelectorAll('.result-tab').forEach(el => el.classList.toggle('active', el.dataset.tab === 'results'));
-  resultsDiv.style.display = '';
-  execDetailsDiv.style.display = 'none';
+function selectResultTab(name) {
+  activeResultTab = name;
+  document.querySelectorAll('.result-tab').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
+  resultsDiv.style.display = name === 'results' ? '' : 'none';
+  execDetailsDiv.style.display = name === 'details' ? '' : 'none';
+  optimizerPanel.style.display = name === 'optimizer' ? '' : 'none';
 }
+function showResultsTab() { selectResultTab('results'); }
 
 document.querySelectorAll('.result-tab').forEach(el => {
-  el.addEventListener('click', () => {
-    activeResultTab = el.dataset.tab;
-    document.querySelectorAll('.result-tab').forEach(x => x.classList.toggle('active', x === el));
-    resultsDiv.style.display = activeResultTab === 'results' ? '' : 'none';
-    execDetailsDiv.style.display = activeResultTab === 'details' ? '' : 'none';
-  });
+  el.addEventListener('click', () => selectResultTab(el.dataset.tab));
 });
+
+function renderOptimizer(opt) {
+  optimizerTabEl.style.display = opt ? '' : 'none';
+  if (!opt) { optimizerPanel.innerHTML = ''; if (activeResultTab === 'optimizer') selectResultTab('results'); return; }
+  optimizerTabEl.innerHTML = 'Optimizer' + (opt.executed === 'optimized'
+    ? '<span class="opt-badge on">optimized</span>'
+    : (opt.findings && opt.findings.length ? `<span class="opt-badge off">${opt.findings.length}</span>` : ''));
+  let html = '';
+  if (opt.error) html += `<div class="opt-note">${escapeHtml(opt.error)}</div>`;
+  (opt.notes || []).forEach(n => { html += `<div class="opt-note">${escapeHtml(n)}</div>`; });
+  html += '<h3>Summary</h3><table>' + [
+    ['Status', opt.status || '—'],
+    ['Executed', opt.executed === 'optimized' ? 'Optimized SQL (rewrite applied automatically)' : 'Original SQL'],
+    ['Query id', opt.query_id],
+  ].map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('') +
+    (opt.report_url ? `<tr><th>Full report</th><td><a href="${escapeHtml(opt.report_url)}" target="_blank" rel="noopener">${escapeHtml(opt.report_url)}</a> (runtime metrics appear after Spark finishes)</td></tr>` : '') +
+    '</table>';
+  if (opt.changes && opt.changes.length) {
+    html += '<h3>Changes applied</h3><table><tr><th>Rule</th><th>Change</th></tr>' +
+      opt.changes.map(c => `<tr><td>${escapeHtml(c.rule_id)}</td><td>${escapeHtml(c.description || c.summary || '')}</td></tr>`).join('') + '</table>';
+  }
+  if (opt.findings && opt.findings.length) {
+    html += '<h3>Findings</h3><table><tr><th>Severity</th><th>Rule</th><th>Issue</th><th>Suggestion</th></tr>' +
+      opt.findings.map(f => `<tr><td><span class="sev sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span></td>` +
+        `<td>${escapeHtml(f.rule_id)}</td><td>${escapeHtml(f.title)}${f.location ? ` <span style="color:var(--text-tertiary)">(line ${f.location.line})</span>` : ''}</td>` +
+        `<td style="white-space:pre-wrap">${escapeHtml(f.suggestion || '')}</td></tr>`).join('') + '</table>';
+  } else if (opt.status === 'COMPLIANT') {
+    html += '<h3>Findings</h3><div>No issues found - the query looks optimized.</div>';
+  }
+  if (opt.optimized_sql) {
+    html += '<h3>Original vs optimized</h3><div class="sql-pair">' +
+      `<div><div class="lbl">Original</div><pre>${escapeHtml(opt.original_sql)}</pre></div>` +
+      `<div><div class="lbl">Optimized (executed)</div><pre>${escapeHtml(opt.optimized_sql)}</pre></div></div>`;
+  }
+  optimizerPanel.innerHTML = html;
+}
 
 async function runOneStatement(backend, sql) {
   const startedAt = performance.now();
+  const optimize = backend === 'spark' && optimizeToggle.checked;
   try {
     const resp = await fetch('/api/query', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({backend, sql})
+      body: JSON.stringify({backend, sql, optimize})
     });
     const elapsedMs = performance.now() - startedAt;
     const data = await resp.json();
+    const optimization = data.optimization || null;
     if (data.error) {
       return {sql, error: data.error, columns: null, rows: null,
-        job: {backend, elapsedMs, rowCount: 0, colCount: 0, ts: Date.now()}};
+        job: {backend, elapsedMs, rowCount: 0, colCount: 0, ts: Date.now(), optimization}};
     }
     return {sql, error: null, columns: data.columns, rows: data.rows,
-      job: {backend, elapsedMs, rowCount: data.rows.length, colCount: data.columns.length, ts: Date.now()}};
+      job: {backend, elapsedMs, rowCount: data.rows.length, colCount: data.columns.length, ts: Date.now(), optimization}};
   } catch (e) {
     const elapsedMs = performance.now() - startedAt;
     return {sql, error: String(e), columns: null, rows: null,
@@ -746,7 +837,7 @@ function buildTableNode(table, backend, catalog, database) {
   // collide with reserved keywords otherwise.
   const qualified = backend === 'flink' && catalog
     ? `\`${catalog}\`.\`${database}\`.\`${table.name}\``
-    : table.name;
+    : (backend === 'spark' ? `\`${database}\`.\`${table.name}\`` : table.name);
   const node = buildNode(table.name, colNodes, () => insertSelectStarter(backend, qualified), 'tbl');
   return node;
 }
@@ -802,7 +893,7 @@ function renderHistory() {
   hist.forEach(h => {
     const el = document.createElement('div');
     el.className = 'history-item';
-    el.innerHTML = `<span class="history-backend">${h.backend === 'flink' ? 'Flink' : 'CH'}</span>${escapeHtml(h.sql.slice(0, 60))}`;
+    el.innerHTML = `<span class="history-backend">${HISTORY_LABELS[h.backend] || h.backend}</span>${escapeHtml(h.sql.slice(0, 60))}`;
     el.title = h.sql;
     el.addEventListener('click', () => {
       const t = activeTab();
@@ -829,6 +920,7 @@ document.getElementById('clearHistory').addEventListener('click', () => {
 backendSel.addEventListener('change', () => {
   const t = activeTab();
   if (t) t.backend = backendSel.value;
+  syncOptimizeToggle();
   loadSchemaForBackend(backendSel.value);
 });
 resetBtn.addEventListener('click', async () => {
@@ -842,7 +934,12 @@ resetBtn.addEventListener('click', async () => {
 });
 
 newTab('flink');
+syncOptimizeToggle();
 renderHistory();
+fetch('/api/me').then(r => r.json()).then(me => {
+  document.getElementById('userChip').textContent = 'Signed in as ' + me.user;
+  if (!me.optimizer) optToggleWrap.title = 'Optimizer service not configured (NALA_URL) - queries run unchanged.';
+}).catch(() => {});
 </script>
 </body>
 </html>

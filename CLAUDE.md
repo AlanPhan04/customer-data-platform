@@ -78,8 +78,16 @@ and the Kafka/Hive/JDBC connector jars, plus the raw Hadoop classpath the Hive c
 alongside the other jars) that publishes every metastore event to the `hive_metastore_audit`
 Kafka topic — see "Hive Metastore audit trail" below. `query-editor/` is a small Flask app +
 vanilla-JS frontend, not a
-generic SQL client — it only knows the Flink SQL Gateway (REST, session-based) and ClickHouse
-(HTTP interface). `wikimedia-ingest/` only installs Python deps at build time — the actual
+generic SQL client — it only knows the Flink SQL Gateway (REST, session-based), ClickHouse
+(HTTP interface) and Spark's Thrift Server (`spark_backend.py`, PyHive). For Spark it can route
+each query through Nala, the SparkSQL optimizer (`optimizer.py`): analyse → run the rewrite only
+if Nala marks it `auto_apply` → tag the statement `/* nala:qid=<id> */` → ask Nala for a runtime
+analysis in the background. It fails open: any Nala error or a > 2 s analysis runs the original
+query. Basic auth (`auth.py`, users file mounted as a compose secret) supplies the submitter name
+Nala puts in its Google Chat messages. `spark-thrift/` builds Spark 4.1.4 from the Apache tarball
+plus the Iceberg 1.12.0 runtime and hadoop-aws; its pins in `versions.env` must move together (see
+the comments there). The `nala` service is behind the `nala` compose profile because it builds
+from a private sibling checkout (`NALA_SRC`, default `../nala`). `wikimedia-ingest/` only installs Python deps at build time — the actual
 `wikimedia_producer.py` script is bind-mounted in from `pipeline/ingestion/` (same pattern as the
 PyFlink jobs under `pipeline/processing/` being mounted into the Flink image), so editing the
 script doesn't require a rebuild. `kafka/` holds everything Kafka-technology-specific: a

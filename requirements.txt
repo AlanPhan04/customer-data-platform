@@ -2,3 +2,8 @@ confluent-kafka               # Kafka producer (pipeline/ingestion/wikimedia_pro
 requests                      # Wikimedia EventStreams SSE client (pipeline/ingestion/wikimedia_producer.py)
 pytest==7.3.1                 # Test framework
 pytest-mock==3.10.0           # Mock in tests
+flask==3.0.3                  # query editor tests (docker/query-editor)
+pyhive==0.7.0                 # query editor Spark backend
+thrift==0.20.0
+thrift-sasl==0.4.3
+pure-sasl==0.6.2
