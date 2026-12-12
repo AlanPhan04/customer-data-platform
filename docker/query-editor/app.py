@@ -1,7 +1,9 @@
 """Purpose-built web SQL editor for this stack.
 
-Not a generic multi-database tool: it knows exactly two backends -
-Flink's SQL Gateway (REST, session-based) and ClickHouse (HTTP interface).
+Not a generic multi-database tool: it knows exactly three backends -
+Flink's SQL Gateway (REST, session-based), ClickHouse (HTTP interface) and
+Spark SQL (Spark Thrift Server). For Spark, an "Optimize" toggle sends the query
+through the Nala (SparkSQL optimizer) service before it is submitted (see optimizer.py).
 Built instead of wiring a generic client (Hue, CloudBeaver, ...) because those
 either don't support Flink at all (Zeppelin: version wall) or need a from-source
 rebuild to add a new custom driver (CloudBeaver CE - verified via its GraphQL API,
@@ -14,7 +16,12 @@ import time
 import requests
 from flask import Flask, jsonify, request, send_from_directory
 
+import auth
+import optimizer
+import spark_backend
+
 app = Flask(__name__, static_folder="static")
+app.before_request(auth.require_auth)
 
 FLINK_GATEWAY_URL = os.environ.get("FLINK_GATEWAY_URL", "http://sql-gateway:8083")
 CLICKHOUSE_URL = os.environ.get("CLICKHOUSE_URL", "http://clickhouse:8123")
@@ -244,6 +251,29 @@ def _get_flink_schema():
             pass
 
 
+def _run_spark_query(sql, optimize):
+    user = auth.current_user()
+    if not optimize:  # toggle OFF: exactly the statement the user typed
+        try:
+            return spark_backend.run_query(sql, user)
+        except spark_backend.SparkError as exc:
+            return {"error": str(exc)}
+
+    to_run, info = optimizer.plan(sql.rstrip().rstrip(";"), user)
+    try:
+        result = spark_backend.run_query(optimizer.tag(to_run, info["query_id"]), user)
+    except spark_backend.SparkError as exc:
+        result = {"error": str(exc)}
+    optimizer.request_runtime_analysis(info)
+    result["optimization"] = info
+    return result
+
+
+@app.route("/api/me")
+def me():
+    return jsonify({"user": auth.current_user(), "optimizer": optimizer.enabled()})
+
+
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
@@ -262,10 +292,14 @@ def query():
             result = _run_flink_query(sql)
         elif backend == "clickhouse":
             result = _run_clickhouse_query(sql)
+        elif backend == "spark":
+            result = _run_spark_query(sql, optimize=bool(body.get("optimize")))
         else:
             return jsonify({"error": f"Unknown backend '{backend}'"}), 400
     except requests.RequestException as exc:
         return jsonify({"error": f"Could not reach {backend}: {exc}"}), 502
+    except ConnectionError as exc:
+        return jsonify({"error": str(exc)}), 502
 
     status_code = 400 if "error" in result else 200
     return jsonify(result), status_code
@@ -279,9 +313,13 @@ def schema():
             return jsonify({"catalogs": _get_flink_schema()})
         elif backend == "clickhouse":
             return jsonify({"databases": _get_clickhouse_schema()})
+        elif backend == "spark":
+            return jsonify({"databases": spark_backend.get_schema(auth.current_user())})
         return jsonify({"error": f"Unknown backend '{backend}'"}), 400
     except requests.RequestException as exc:
         return jsonify({"error": f"Could not reach {backend}: {exc}"}), 502
+    except Exception as exc:  # noqa: BLE001 - PyHive/thrift errors for the spark schema browser
+        return jsonify({"error": f"Could not load {backend} schema: {type(exc).__name__}"}), 502
 
 
 @app.route("/api/flink/reset-session", methods=["POST"])
@@ -292,4 +330,4 @@ def reset_flink_session():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8090)
+    app.run(host="0.0.0.0", port=8090, threaded=True)

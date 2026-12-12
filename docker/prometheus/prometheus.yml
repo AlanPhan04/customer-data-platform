@@ -11,3 +11,8 @@ scrape_configs:
       - targets:
           - jobmanager:9249
           - taskmanager:9249
+  # Nala (SparkSQL optimizer): analyse latency, findings by rule, rewrites, notifications.
+  - job_name: nala
+    static_configs:
+      - targets:
+          - nala:8000
