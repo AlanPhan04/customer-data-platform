@@ -387,6 +387,9 @@ services:
       AWS_SECRET_ACCESS_KEY: rustfsadmin
       AWS_REGION: us-east-1
       SPARK_MASTER: local[4]
+    # `depends_on` only waits for the metastore container to start, not to listen (it needs ~1 min): if Spark wins
+    # the race it exits on the first connection attempt, so let compose retry instead of leaving it down.
+    restart: on-failure
     depends_on:
       - hive-metastore
 
